@@ -147,10 +147,12 @@ def remove(conn, cid, video_ids):
 # ---------------------------------------------------------------------------
 # items
 # ---------------------------------------------------------------------------
-def _smart_query(model, request, rules, page, limit, seed=0, paths_only=False):
+def _smart_query(model, request, rules, page, limit, seed=0, paths_only=False, q=None):
+    """q: a search within it (the collection page's search box)."""
     import routes.videos as rv
+    from search_parser import SearchParser
     r = clean_rules(rules)
-    args = dict(query=r.get('query') or '', sort_by=r['sort_by'], desc=r['desc'], library=r['library'],
+    args = dict(query=SearchParser.and_queries(r.get('query'), q), sort_by=r['sort_by'], desc=r['desc'], library=r['library'],
                 tags=r.get('tags'), tags_exclude=r.get('tags_exclude'), sites=r.get('sites'), sites_exclude=r.get('sites_exclude'),
                 tag_filter=None, tag_exclude=None, favorites_only=r['favorites_only'], page=page, limit=limit, folder_mode=False,
                 current_folder=None, hide_zero_length=r.get('hide_zero_length'), length_filter=r.get('length_filter'), seed=seed,
@@ -158,13 +160,16 @@ def _smart_query(model, request, rules, page, limit, seed=0, paths_only=False):
     return rv.get_videos(request or _NoAuth(), model=model, **args)
 
 
-def _manual_paths(model, conn, c, library=None, username=None):
-    """Paths of a manual collection, in its sort, within the library scope and display filter."""
+def _manual_paths(model, conn, c, library=None, username=None, only=None):
+    """Paths of a manual collection, in its sort, within the library scope and display filter.
+    only: just these video ids (a search within it)."""
     where, params = home.scope_sql(model, conn, library)
     rows = [{'video_id': r[0], 'path': r[1], 'position': r[2], 'title': (r[3] or '').lower()} for r in conn.execute(
         f'SELECT v.video_id, fv.path, pi.position, COALESCE(NULLIF(v.title, \'\'), fv.filename) FROM playlist_items pi '
         f'JOIN videos v ON v.video_id = pi.video_id JOIN file_versions fv ON fv.video_id = v.video_id '
         f'WHERE pi.playlist_id = ? AND {where}', [c['id']] + params)]
+    if only is not None:
+        rows = [r for r in rows if r['video_id'] in only]
     sort = c['sort'] or 'position'
     if sort == 'position':
         rows.sort(key=lambda r: r['position'] or 0)
@@ -175,8 +180,11 @@ def _manual_paths(model, conn, c, library=None, username=None):
     return [r['path'] for r in rows]
 
 
-def items(model, conn, cid, request=None, username=None, watch_history=None, page=1, limit=100, seed=0, paths_only=False, rules=None):
-    """rules: for a smart one, filters to use this time instead of its saved ones (the sidebar while it's open)."""
+def items(model, conn, cid, request=None, username=None, watch_history=None, page=1, limit=100, seed=0, paths_only=False, rules=None,
+          q=None):
+    """rules: for a smart one, filters to use this time instead of its saved ones (the sidebar while it's open).
+    q: a search within the collection (any search the Library takes)."""
+    q = (q or '').strip()
     c = get(conn, cid)
     if rules and c['kind'] == 'smart':
         keep = {k: v for k, v in (c['rules'] or {}).items() if k in ('show_in', 'show_in_found', 'show_in_searched')}
@@ -185,11 +193,15 @@ def items(model, conn, cid, request=None, username=None, watch_history=None, pag
         libs = found_libraries(model, conn, c)
         c['libraries'] = [{'name': k, 'count': v} for k, v in sorted(libs.items(), key=lambda x: (-x[1], x[0].lower()))]
     if c['kind'] == 'smart':
-        d = _smart_query(model, request, c['rules'], page, limit, seed, paths_only)
+        d = _smart_query(model, request, c['rules'], page, limit, seed, paths_only, q=q)
         if paths_only:
             return {'paths': d.get('paths', [])}
         return {'collection': c, 'items': d.get('items', []), 'total': d.get('total', 0)}
-    paths = _manual_paths(model, conn, c, None, username)
+    only = None
+    if q:                                            # the videos the search finds anywhere, then those of them in it
+        found = _smart_query(model, request, {'query': q}, 1, 1, paths_only=True).get('paths', [])
+        only = {x.get('video_id') for x in found}
+    paths = _manual_paths(model, conn, c, None, username, only)
     if paths_only:                                   # "select all N": every video in it, no cards
         ids = {}
         for k in range(0, len(paths), 500):

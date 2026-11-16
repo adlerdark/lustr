@@ -279,11 +279,29 @@ class SearchParser:
         return tree
 
     @staticmethod
+    def and_queries(a, b):
+        """Two searches as one that matches what both match (a search typed inside a smart collection)."""
+        a, b = (a or '').strip(), (b or '').strip()
+        if not a or not b:
+            return a or b
+
+        def part(q):                                      # "x OR y" must stay together
+            return f'({q})' if any(t == ('op', 'or') for t in SearchParser._tokens(q)) else q
+        return f'{part(a)} {part(b)}'
+
+    @staticmethod
+    def _flat_and(node):
+        """(a AND (b AND c)) -> (a AND b AND c): what applies to everything is found wherever it was typed."""
+        if node[0] != 'and':
+            return [node]
+        return [x for k in node[1] for x in SearchParser._flat_and(k)]
+
+    @staticmethod
     def _bool_result(tree):
         """parse_query's (base, field_filters, libraries) for a boolean search: what applies to everything
         is pulled out as before; the rest is field_filters['__bool__']."""
         field_filters, libraries = {}, []
-        top = tree[1] if tree[0] == 'and' else [tree]
+        top = SearchParser._flat_and(tree)
         rest = []
         for node in top:
             if node[0] == 'field' and node[1] in SearchParser.SPECIAL_FIELDS:

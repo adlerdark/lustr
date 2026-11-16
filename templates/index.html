@@ -683,7 +683,8 @@
                 libraryTab: 'library', libraryTabs: {},                  // Recommended | Library | Collections (per library, this session)
                 coll: { list: [], loading: false, view: null, items: [], total: 0, page: 1, editing: false,
                         form: { name: '', description: '' }, msg: '',
-                        snap: null, base: '', pageEdit: false, pageInput: 1 },     // an open smart collection: the Library's filters set aside, its own search left over
+                        snap: null, base: '', pageEdit: false, pageInput: 1,
+                        q: '', qTimer: null },                                     // the search within the open collection (its own box)     // an open smart collection: the Library's filters set aside, its own search left over
                 collModal: { open: false, list: [], name: '', busy: false },
                 mv: { list: [], total: 0, page: 1, loading: false, q: '', qTimer: null, sort: 'title', view: null, items: [], msg: '', editing: false, backScroll: null, startPage: 1, letters: [], pageEdit: false, pageInput: 1,
                       form: {}, ext: { open: false, query: '', performer: '', paste: '', list: [], busy: false, msg: '', linking: null, refreshing: false } },        // Movies tab (movies.py)
@@ -7224,12 +7225,13 @@ No metadata is changed.`)) return;
                     const C = this.coll;
                     const opening = String(C.view?.id) !== String(id);
                     if (page === 1 && opening) { this.navPush(); this.collFiltersLeave(); }   // opening one (not paging / reloading it)
+                    if (opening) { clearTimeout(C.qTimer); C.q = ''; }
                     C.loading = true;
+                    const asked = C.q;
                     try {
-                        // an open smart collection: the filters as the sidebar has them now (not saved)
-                        const over = !opening && this.collFiltering() ? '&rules=' + encodeURIComponent(JSON.stringify(this.collFilterRules())) : '';
-                        const d = await (await fetch(`/api/collections/${id}/items?page=${page}&limit=${this.collPer()}&seed=${this.sortSeed}${over}`)).json();
+                        const d = await (await fetch(`/api/collections/${id}/items?page=${page}&limit=${this.collPer()}&seed=${this.sortSeed}${opening ? '' : this.collNarrowParams()}`)).json();
                         if (!d.success) throw new Error(d.error);
+                        if (asked !== C.q) return;                       // typed on since: that search's answer is on its way
                         if (d.collection.filtered && C.view) d.collection.rules = C.view.rules;   // still the saved ones
                         if (opening && d.collection.kind === 'smart') this.collFiltersEnter(d.collection.rules);
                         // paging follows the Library tab setting (Settings -> Browsing)
@@ -7242,6 +7244,30 @@ No metadata is changed.`)) return;
                         if (opening && d.collection.kind === 'smart') this.fetchAvailableFilters();   // the sidebar: counts within it
                     } catch (e) { C.msg = 'Could not open the collection: ' + e.message; }
                     C.loading = false;
+                },
+
+                // what narrows the open collection down now: its search box, and (a smart one) the sidebar's filters - neither saved
+                collNarrowParams() {
+                    const q = (this.coll.q || '').trim();
+                    return (this.collFiltering() ? '&rules=' + encodeURIComponent(JSON.stringify(this.collFilterRules())) : '')
+                         + (q ? '&q=' + encodeURIComponent(q) : '');
+                },
+                collSearch(now = false) {
+                    const C = this.coll;
+                    clearTimeout(C.qTimer);
+                    C.qTimer = setTimeout(() => {
+                        if (!C.view) return;
+                        this.selectedPaths = new Set(); this.selAllOffer = null;
+                        this.collLoadItems(C.view.id, 1);
+                        if (this.collFiltering()) this.fetchAvailableFilters();   // the sidebar: counts within what it finds
+                    }, now ? 0 : 350);
+                },
+                // two searches as one (search_parser.and_queries)
+                andQueries(a, b) {
+                    a = (a || '').trim(); b = (b || '').trim();
+                    if (!a || !b) return a || b;
+                    const part = q => /(^|[\s()])(or|\|\|)([\s()]|$)/i.test(q) ? `(${q})` : q;
+                    return part(a) + ' ' + part(b);
                 },
 
                 // ----- an open smart collection's filters, in the sidebar (changes aren't saved unless you click Save current filters) -----
@@ -8800,7 +8826,7 @@ No metadata is changed.`)) return;
                     try {
                         const cf = this.collFiltering() ? this.collFilterRules() : null;   // an open smart collection: counts within it
                         let url = `/api/available_filters?library=${encodeURIComponent(cf ? (cf.library || 'All Videos') : this.currentLibrary)}`;
-                        const q = cf ? cf.query : this.apiQuery();
+                        const q = cf ? this.andQueries(cf.query, this.coll.q) : this.apiQuery();
                         if (q) url += `&query=${encodeURIComponent(q)}`;
                         
                         // Send included and excluded tags
@@ -10291,7 +10317,7 @@ No metadata is changed.`)) return;
                             const sel = {}; for (const id of d.ids) sel[id] = true; this.mvSel = sel;
                             return;
                         }
-                        const url = o.scope === 'collection' ? `/api/collections/${this.coll.view.id}/items?paths_only=true&seed=${this.sortSeed}`
+                        const url = o.scope === 'collection' ? `/api/collections/${this.coll.view.id}/items?paths_only=true&seed=${this.sortSeed}${this.collNarrowParams()}`
                                                              : this.videosUrl() + '&paths_only=true';
                         const d = await (await fetch(url)).json();
                         if (d.success === false) throw new Error(d.error);
@@ -16277,7 +16303,7 @@ No metadata is changed.`)) return;
                                                       :title="'Filters: ' + JSON.stringify(coll.view?.rules || {})">smart</span>
                                             </h2>
                                             <p x-show="coll.view?.description" class="text-sm text-gray-400 mt-1 whitespace-pre-line" x-text="coll.view?.description"></p>
-                                            <p class="text-xs text-gray-500 mt-1" x-text="coll.total + ' video' + (coll.total === 1 ? '' : 's')"></p>
+                                            <p class="text-xs text-gray-500 mt-1" x-text="coll.total + ' video' + (coll.total === 1 ? '' : 's') + ((coll.q || '').trim() ? ' found' : '')"></p>
                                             <p x-show="coll.snap && coll.view?.kind === 'smart'" class="text-xs text-gray-500 mt-0.5">
                                                 <span x-show="coll.base">Search: <code class="text-gray-300" x-text="coll.base"></code> · </span>
                                                 The sidebar shows its filters: change them to narrow it down. <span x-text="collFiltersDirty() ? 'Changed - not saved.' : ''" class="text-amber-400"></span></p>
@@ -16297,6 +16323,9 @@ No metadata is changed.`)) return;
                                     </template>
                                 </div>
                                 <div class="flex flex-wrap items-center gap-2 text-xs">
+                                    <input type="search" x-model="coll.q" @input="collSearch()" @keydown.enter="collSearch(true)" @keydown.escape="coll.q = ''; collSearch(true)"
+                                           placeholder="Search in this collection" title='Finds videos in this collection only. Takes what the main search does: words, cast:"a name", tags:x, -word, OR…'
+                                           class="bg-gray-800 border border-gray-600 rounded px-2 py-1 text-sm w-52 focus:border-blue-500 outline-none">
                                     <label class="flex items-center gap-1 text-gray-300 cursor-pointer"><input type="checkbox" class="rounded" :checked="!!coll.view?.show_on_home"
                                            @change="collUpdate({ show_on_home: $event.target.checked })"> Show on Home</label>
                                     <select x-show="coll.view?.kind === 'collection'" :value="coll.view?.sort" @change="collUpdate({ sort: $event.target.value })"
@@ -16346,6 +16375,10 @@ No metadata is changed.`)) return;
                                         </div>
                                     </div>
                                 </template>
+                            </div>
+                            <div x-show="coll.view && !coll.loading && !coll.items.length && (coll.q || '').trim()" class="text-gray-500 py-10 text-center text-sm">
+                                Nothing in this collection matches <span class="text-gray-300" x-text="coll.q"></span>.
+                                <button @click="coll.q = ''; collSearch(true)" class="text-blue-400 hover:text-blue-300 underline ml-1">Clear the search</button>
                             </div>
                             <!-- paging: the same fixed bar at the bottom as the Library and Movies tabs -->
                             <div x-show="coll.view && coll.items.length && libPaging !== 'all'" class="pagination-bar py-3 flex flex-wrap justify-center items-center gap-2 min-h-[50px]">

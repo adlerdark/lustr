@@ -35,7 +35,7 @@ class Parse(unittest.TestCase):
     def test_nested(self):
         t = self.tree('(tags:x OR tags:y) AND (cast:"Jane Doe" AND NOT(hair:red OR (site:s AND tags:z)))')
         self.assertEqual(t[0], 'and')
-        self.assertEqual(t[1][1][1][1], ('not', ('or', [('field', 'hair', ['red']),
+        self.assertEqual(t[1][2], ('not', ('or', [('field', 'hair', ['red']),
                                                          ('and', [('field', 'site', ['s']), ('field', 'tags', ['z'])])])))
 
     def test_simple_searches_unchanged(self):
@@ -48,6 +48,21 @@ class Parse(unittest.TestCase):
         self.assertEqual((base, libs, ff['res']), ('', ['A', 'B'], ['hd']))
         self.assertEqual(ff['__bool__'][0], 'or')
         self.assertEqual(SP.parse_query('NOT library:A tags:x')[2], [])    # under NOT: part of the expression
+
+    def test_and_queries(self):
+        # a search typed inside a smart collection: both must match
+        self.assertEqual(SP.and_queries('', 'beach'), 'beach')
+        self.assertEqual(SP.and_queries('tags:a', ''), 'tags:a')
+        self.assertEqual(SP.and_queries('tags:a beach', 'cast:"Jane Doe"'), 'tags:a beach cast:"Jane Doe"')
+        self.assertEqual(SP.and_queries('tags:a OR tags:b', 'x or y'), '(tags:a OR tags:b) (x or y)')
+        # ...and what applies to everything is still pulled out of a part that got parentheses
+        base, ff, libs = SP.parse_query(SP.and_queries('library:A res:hd tags:a OR tags:b', 'beach'))
+        self.assertEqual(ff['__bool__'], ('and', [('or', [('and', [('field', 'library', ['A']), ('field', 'res', ['hd']), ('field', 'tags', ['a'])]),
+                                                          ('field', 'tags', ['b'])]), ('text', 'beach', False)]))
+        base, ff, libs = SP.parse_query(SP.and_queries('library:A res:hd (tags:a OR tags:b)', 'x OR y'))
+        self.assertEqual((libs, ff['res']), (['A'], ['hd']))
+        self.assertEqual(ff['__bool__'], ('and', [('or', [('field', 'tags', ['a']), ('field', 'tags', ['b'])]),
+                                                  ('or', [('text', 'x', False), ('text', 'y', False)])]))
 
     def test_unbalanced_is_forgiven(self):
         self.assertEqual(self.tree('(a OR b'), ('or', [('text', 'a', False), ('text', 'b', False)]))
