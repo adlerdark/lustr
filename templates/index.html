@@ -736,6 +736,8 @@
                 // Video -> StashDB scene (ext_db.py)
                 extScene: { open: false, mode: 'search', path: null, clues: null, link: null, loading: false, busy: '', error: '', message: '',
                             castIdx: null,      // your performers for typing one in (Suggest metadata), loaded once
+                            // search only these performers / sites, whatever the video's clues say
+                            forceCast: [], forceSites: [], forceCastIn: '', forceSiteIn: '', siteNames: [],
                             results: [], notes: [], query: '', selectedId: null, thumbT: 1, showDetails: false, sources: 'both',
                             // Suggest metadata (mode 'suggest'): from the linked scene, add only
                             suggest: { loading: false, items: [], checked: {}, info: [], unmapped: [], ignored: [], vocab: {}, fields: [],
@@ -4505,7 +4507,7 @@
                     this.extSceneCardHide();
                     Object.assign(this.extScene, { open: true, path, clues: null, link: null, results: [], notes: [], query: '',
                                                    selectedId: null, error: '', message: '', busy: '', loading: true, showDetails: false,
-                                                   fromBulk: false });
+                                                   fromBulk: false, forceCast: [], forceSites: [], forceCastIn: '', forceSiteIn: '' });
                     if (!this.extDb.status) {
                         try {
                             const st = await (await fetch('/api/extdb/status')).json();
@@ -4525,7 +4527,7 @@
                                             + (res.status === 404 ? ' (is the new ext_db.py loaded? Restart the container.)' : ''));
                         }
                         Object.assign(this.extScene, { clues: d.clues, link: d.link, thumbT: Date.now(),
-                                                       sources: d.library_sources || 'both' });
+                                                       sources: d.library_sources || 'both', siteNames: d.site_names || [] });
                         if (this.extScene.sources === 'tpdb' && !this.extSceneTpdbOn()) this.extScene.sources = 'both';
                     } catch (e) {
                         this.extScene.error = e.message;
@@ -4551,13 +4553,32 @@
                     const sc = this.extScene;
                     Object.assign(sc, { mode: 'search', loading: true, error: '', message: '', results: [], selectedId: null, fromBulk: false });
                     try {
-                        const d = await this.extDbPost('/api/extdb/scene/search', { path: sc.path, query: sc.query.trim() || null, sources: sc.sources });
+                        this.extSceneForceAdd('cast', false);            // a name still in the box counts
+                        this.extSceneForceAdd('site', false);
+                        const d = await this.extDbPost('/api/extdb/scene/search', { path: sc.path, query: sc.query.trim() || null, sources: sc.sources,
+                                                                                    cast: sc.forceCast, sites: sc.forceSites });
                         Object.assign(sc, { results: d.results || [], notes: d.notes || [], clues: d.clues || sc.clues });
                     } catch (e) {
                         sc.error = e.message;
                     } finally {
                         sc.loading = false;
                     }
+                },
+
+                // "Only cast" / "Only site": add what's typed as a chip, and search again
+                extSceneForceAdd(kind, search = true) {
+                    const sc = this.extScene;
+                    const [list, box] = kind === 'cast' ? ['forceCast', 'forceCastIn'] : ['forceSites', 'forceSiteIn'];
+                    const v = (sc[box] || '').trim();
+                    sc[box] = '';
+                    if (!v || sc[list].some(x => x.toLowerCase() === v.toLowerCase())) return;
+                    sc[list].push(v);
+                    if (search) this.extSceneSearch();
+                },
+                extSceneForceRemove(kind, v) {
+                    const list = kind === 'cast' ? 'forceCast' : 'forceSites';
+                    this.extScene[list] = this.extScene[list].filter(x => x !== v);
+                    this.extSceneSearch();
                 },
 
                 async extSceneLink(r = null) {
@@ -5454,7 +5475,7 @@ No metadata is changed.`)) return;
                     const c = this.extScene.clues;
                     if (!c) return '';
                     const parts = [];
-                    if (c.cast.length) parts.push(c.cast.map(x => x.name + (x.ext_id ? ' ★' : '')).join(', ') + (c.cast_source === 'filename' ? ' (from filename)' : ''));
+                    if (c.cast.length) parts.push(c.cast.map(x => x.name + (x.ext_id ? ' ★' : '')).join(', ') + (c.cast_source === 'filename' ? ' (from filename)' : c.cast_source === 'your pick' ? ' (your pick)' : ''));
                     if (c.sites.length) parts.push(c.sites.map(x => x.value + (x.studios.length ? ' → ' + x.studios.map(st => st.ext_name).join(' / ') : x.status === 'not_on_db' ? ' (not on StashDB)' : ' (not linked)')).join(', ')
                                                    + (c.site_source && c.site_source !== 'metadata' ? ` (${c.site_source})` : ''));
                     if (c.date) parts.push(c.date);
@@ -23734,9 +23755,35 @@ No metadata is changed.`)) return;
                            class="flex-1 min-w-0 bg-gray-700 border border-gray-600 rounded px-3 py-1.5 text-sm text-gray-200 placeholder-gray-500">
                     <button @click="extSceneSearch()" :disabled="extScene.loading" class="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 rounded text-sm disabled:opacity-40">Search</button>
                 </div>
+                <div class="flex flex-wrap items-center gap-2 text-xs">
+                    <span class="text-gray-500" title="Show only scenes with one of these performers, or on these sites - instead of the cast / site read from the video">Only:</span>
+                    <template x-for="v in extScene.forceCast" :key="'fc' + v">
+                        <span class="flex items-center gap-1 bg-blue-900 text-blue-200 rounded px-2 py-0.5">
+                            <span x-text="v"></span><button @click="extSceneForceRemove('cast', v)" class="hover:text-white" title="Remove">×</button></span>
+                    </template>
+                    <input type="text" x-model="extScene.forceCastIn" list="extscene-only-cast" placeholder="cast…"
+                           @focus="extSceneLoadCastIdx()" @keydown.enter="extSceneForceAdd('cast')" @change="extSceneForceAdd('cast')"
+                           :disabled="extScene.loading"
+                           class="w-40 bg-gray-700 border border-gray-600 rounded px-2 py-1 text-gray-200 placeholder-gray-500">
+                    <template x-for="v in extScene.forceSites" :key="'fs' + v">
+                        <span class="flex items-center gap-1 bg-blue-900 text-blue-200 rounded px-2 py-0.5">
+                            <span x-text="v"></span><button @click="extSceneForceRemove('site', v)" class="hover:text-white" title="Remove">×</button></span>
+                    </template>
+                    <input type="text" x-model="extScene.forceSiteIn" list="extscene-only-sites" placeholder="site…"
+                           @keydown.enter="extSceneForceAdd('site')" @change="extSceneForceAdd('site')"
+                           :disabled="extScene.loading"
+                           class="w-40 bg-gray-700 border border-gray-600 rounded px-2 py-1 text-gray-200 placeholder-gray-500">
+                    <datalist id="extscene-only-cast">
+                        <template x-for="v in (extScene.castIdx ? extScene.castIdx.names : [])" :key="'oc' + v"><option :value="v"></option></template>
+                    </datalist>
+                    <datalist id="extscene-only-sites">
+                        <template x-for="v in extScene.siteNames" :key="'os' + v"><option :value="v"></option></template>
+                    </datalist>
+                </div>
                 <div x-show="extScene.loading" class="text-center text-gray-400 py-10">Searching…</div>
                 <div x-show="!extScene.loading && !extScene.results.length && !extScene.error" class="text-center text-gray-400 py-10">
                     No scenes found. Try other words in the search box, or paste the scene's StashDB link.
+                    <span x-show="extScene.forceCast.length || extScene.forceSites.length" class="block mt-1">Only scenes matching your “Only” picks are shown - remove one to widen the search.</span>
                 </div>
                 <p x-show="!extScene.loading && extScene.results.length" class="text-xs text-gray-500">★ = performer linked to your cast · click to select, double-click to link.</p>
                 <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">

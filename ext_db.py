@@ -31,7 +31,7 @@ import unicodedata
 import uuid
 from collections import Counter
 from datetime import date, datetime
-from typing import Optional
+from typing import List, Optional
 
 import requests
 from fastapi import APIRouter, Depends, Query, Response
@@ -3382,7 +3382,12 @@ def video_clues(conn, path):
     if t_meta and norm_name(t_meta) not in (norm_name(stem), norm_name(fn['title'])) and ' - ' not in t_meta:
         t_title = t_meta
     movie_title, scene_no = movie_scene(t_title)
-    return {'video_id': vid, 'path': path, 'filename': filename, 'stem': stem, 'library': library, 'style': fn['style'],
+    orient = jvals('orientation')
+    types = video_types(conn, vid, orientations=orient)
+    return {'tags': {f: v for f in _tag_fields() if f != 'orientation' for v in [jvals(f)] if v},
+            'types': types, 'types_source': ('tag' if orient and types else 'library') if types else None,
+            '_tagmap': _tag_map_index(conn),
+            'video_id': vid, 'path': path, 'filename': filename, 'stem': stem, 'library': library, 'style': fn['style'],
             'cache_id': cache_id,
             'title': t_title, 'movie_title': movie_title, 'scene_number': scene_no,
             'date': fn['date'], 'year': str(year) if year else (fn['date'] or '')[:4] or None,
@@ -3390,7 +3395,143 @@ def video_clues(conn, path):
             'sites': sites, 'site_source': site_src if site_vals else None}
 
 
+def _public_clues(clues):
+    """Clues as the page gets them (keys starting with _ are for matching only)."""
+    return {k: v for k, v in clues.items() if not k.startswith('_')}
+
+
+def _force_clues(conn, clues, cast=None, sites=None):
+    """Search for these performers / on these sites only, whatever the video's own clues say."""
+    cast = [c.strip() for c in cast or [] if c and c.strip()]
+    sites = [s_.strip() for s_ in sites or [] if s_ and s_.strip()]
+    forced = {}
+    if cast:
+        ext_links = {r[0]: r[1] for r in _rows(conn, 'SELECT cast_name, ext_id FROM cast_ext_link')}
+        picked, names = [], set()
+        for n in cast:
+            prim = resolve_primary(conn, n)
+            if not any(c['name'] == prim for c in picked):
+                picked.append({'name': prim, 'ext_id': ext_links.get(prim)})
+                names |= {norm_name(x) for x in local_names(conn, prim)}
+        clues.update(cast=picked, cast_source='your pick', _forced_names=names - {''})
+        forced['cast'] = True
+    if sites:
+        links, _ = _site_rows(conn)
+        picked = []
+        for sv in sites:
+            k = site_key(sv)
+            ln = links.get(k) or {}
+            if not any(x['site_key'] == k for x in picked):
+                picked.append({'value': sv, 'site_key': k, 'status': ln.get('status', 'unlinked'), 'studios': ln.get('studios') or []})
+        clues.update(sites=picked, site_source='your pick')
+        forced['sites'] = True
+    if forced:
+        clues['forced'] = forced
+    return clues
+
+
+def _forced_ok(sc, clues, source):
+    """A candidate is by one of the performers / on one of the sites you asked for."""
+    forced = clues.get('forced') or {}
+    src = sc.get('source') or source
+    if forced.get('cast'):
+        people = list(sc.get('performers') or []) + [p for x in sc.get('scenes') or [] for p in x.get('performers') or []]
+        pids = {p.get('id') for p in people}
+        names = {norm_name(p.get('name')) for p in people} | {norm_name(p.get('as')) for p in people if p.get('as')}
+        if not (names & (clues.get('_forced_names') or {norm_name(c['name']) for c in clues['cast']})
+                or (src != 'tpdb' and any(c['ext_id'] and c['ext_id'] in pids for c in clues['cast']))):
+            return False
+    if forced.get('sites'):
+        studios, networks = _linked_ids(clues, src)
+        if studios or networks:
+            return _studio_hit(sc, studios, networks)
+        mine = {norm_name(s_['value']) for s_ in clues['sites']} | {norm_name(st.get('ext_name')) for s_ in clues['sites'] for st in s_['studios']}
+        return bool(mine & ({norm_name(sc.get('studio_name')), norm_name(sc.get('parent_name'))} - {''}))
+    return True
+
+
 # ---------- scoring ----------
+TAG_MATCH_POINTS = 3             # per tag of the scene that your video has too (through your tag mappings)
+TAG_MATCH_MAX = 10
+ORIENTATION_SAME = 5
+ORIENTATION_DIFFERENT = 25       # taken off: a gay video is not a straight scene, however alike the titles
+_TAG_ORIENTATION = {'transgender': 'trans', 'trans': 'trans', 'gay': 'gay', 'lesbian': 'lesbian', 'bisexual': 'bisexual',
+                    'straight': 'straight'}
+
+
+def _tag_map_index(conn):
+    """{external tag, lowercase: its mapping} - every mapping, read once per video."""
+    return {r[0]: {'field': r[1], 'value': r[2], 'status': r[3], 'type_values': r[4]}
+            for r in _rows(conn, 'SELECT ext_tag, field, value, status, type_values FROM ext_tag_map WHERE ext_source = ?',
+                           (TAG_MAP_SOURCE,))}
+
+
+def _scene_tag_values(sc, clues):
+    """-> (your values this scene's tags give that the video already has, the scene's orientation types by its tags).
+    A tag counts through its mapping (with the value it has on this video's orientation); a tag with no
+    mapping counts when the video has a value of that name."""
+    mine = {f: {v.lower(): v for v in vals} for f, vals in (clues.get('tags') or {}).items()}
+    tagmap = clues.get('_tagmap') or {}
+    vtypes = clues.get('types') or []
+    hits, types = [], set()
+    for name in sc.get('tags') or []:
+        m = tagmap.get(str(name).strip().lower())
+        if m and m.get('status') == 'ignored':
+            continue
+        if m and m.get('field') == 'orientation':
+            types |= {_TAG_ORIENTATION[v.lower()] for v in split_values(m.get('value')) if v.lower() in _TAG_ORIENTATION}
+            continue
+        if m and m.get('field'):
+            fields, values = [m['field']], mapping_values(m, vtypes)[0]
+        else:
+            want = user_tag_format(name)
+            if want in _TAG_ORIENTATION:
+                types.add(_TAG_ORIENTATION[want])
+                continue
+            fields, values = list(mine), [want]
+        hit = next((mine[f][v.lower()] for f in fields for v in values if v.lower() in mine.get(f, {})), None)
+        if hit and hit not in hits:
+            hits.append(hit)
+    return hits, types
+
+
+def _scene_types(sc, tag_types=()):
+    """-> (the scene's orientation types, True when they are a guess from its performers' genders)."""
+    if tag_types:
+        return set(tag_types), False
+    gs = [str(p.get('gender') or '').upper() for p in sc.get('performers') or []]
+    if not gs or not all(gs):
+        return set(), True
+    if any('TRANS' in g for g in gs):
+        return {'trans'}, True
+    men, women = gs.count('MALE'), gs.count('FEMALE')
+    if men + women != len(gs):
+        return set(), True
+    if men and women:
+        return {'straight'}, True
+    if men >= 2:
+        return {'gay'}, True
+    if women >= 2:
+        return {'lesbian'}, True
+    return set(), True
+
+
+def orientation_verdict(vtypes, stypes, guess=False):
+    """'same' | 'different' | None (can't tell, or close enough not to judge)."""
+    v, s = set(vtypes or ()), set(stypes or ())
+    if not v or not s:
+        return None
+    if v & s:
+        return 'same'
+    if ('bisexual' in v and s & {'straight', 'gay'}) or ('bisexual' in s and v & {'straight', 'gay'}):
+        return None
+    if 'trans' in v or (guess and 'trans' in s):              # trans scenes are tagged every which way
+        return None
+    if {'straight', 'lesbian'} >= v | s:
+        return None                                           # girl-girl scenes on straight sites, a "Lesbian" tag on a threesome
+    return 'different'
+
+
 def _linked_ids(clues, source):
     """(studio ids, network ids) your sites are linked to on this source."""
     studios, networks = set(), set()
@@ -3463,6 +3604,18 @@ def score_scene(sc, clues):
         elif sc['studio_id']:
             pts -= 10
             reasons.append('different studio: ' + (sc['studio_name'] or ''))
+    tag_hits, tag_types = _scene_tag_values(sc, clues)
+    if tag_hits:
+        pts += min(TAG_MATCH_MAX, TAG_MATCH_POINTS * len(tag_hits))
+        reasons.append('tags: ' + ', '.join(tag_hits[:4]) + (f' +{len(tag_hits) - 4}' if len(tag_hits) > 4 else ''))
+    stypes, guess = _scene_types(sc, tag_types)
+    verdict = orientation_verdict(clues.get('types'), stypes, guess)
+    if verdict == 'same':
+        pts += ORIENTATION_SAME
+        reasons.append('orientation: ' + ', '.join(sorted(set(clues['types']) & stypes)))
+    elif verdict == 'different':
+        pts -= ORIENTATION_DIFFERENT
+        reasons.append(f"different orientation: {', '.join(sorted(stypes))} (yours: {', '.join(sorted(clues['types']))})")
     if clues['date'] and sc['date']:
         if sc['date'] == clues['date']:
             pts += 20
@@ -3610,8 +3763,11 @@ def _tpdb_compact(x, kind):
             'page_url': f"https://theporndb.net/{'movies' if kind == 'movie' else 'scenes'}/{x.get('slug') or x.get('id')}"}
 
 
-def tpdb_search(kind, text, per_page=10):
-    js = tpdb_get('/movies' if kind == 'movie' else '/scenes', {'parse': text, 'per_page': per_page})
+def tpdb_search(kind, text, per_page=10, site_id=None):
+    params = {'parse': text, 'per_page': per_page}
+    if site_id:
+        params['site_id'] = site_id              # only this site's scenes
+    js = tpdb_get('/movies' if kind == 'movie' else '/scenes', params)
     return [_tpdb_compact(x, kind) for x in (js.get('data') or []) if x and x.get('id')]
 
 
@@ -3662,16 +3818,29 @@ def find_scene_candidates(conn, source, clues, query=None, which='both'):
         raise ExtDBError('ThePornDB is not configured (set TPDB_API_KEY)')
     tpdb_on = bool(api_key('tpdb')) and which != 'stashdb'
     use_stash = which != 'tpdb'
+    forced = clues.get('forced') or {}
+    many = 4 if forced.get('cast') else 2
+    tpdb_sites = sorted(_linked_ids(clues, 'tpdb')[0])[:3]
     q = (query or '').strip()
     if q:
         m = re.search(r'(' + _UUID + ')', q)
         term = m.group(1) if m else q
+        # with "Only" picks: the same words together with their names, so their scenes aren't buried
+        picks = ' '.join(([c['name'] for c in clues['cast'][:2]] if forced.get('cast') else [])
+                         + ([next((st['ext_name'] for st in s_['studios']), s_['value'].replace('.', ' ')) for s_ in clues['sites'][:1]]
+                            if forced.get('sites') else []))
         if use_stash and 'theporndb' not in q.lower():
             add(scenes_search(source, term), 'your search')
+            if picks and not m:
+                add(scenes_search(source, f'{picks} {q}'), 'your search')
         if tpdb_on:
             try:
                 add(tpdb_search('scene', q), 'ThePornDB scene search')
                 add(tpdb_search('movie', q), 'ThePornDB movie search')
+                if picks and forced.get('cast') and not m:
+                    add(tpdb_search('scene', f'{picks} {q}', 25), 'ThePornDB scene search')
+                for sid in (tpdb_sites if forced.get('sites') else []):
+                    add(tpdb_search('scene', q, 25, site_id=sid), 'ThePornDB site search')
             except ExtDBError as e:
                 notes.append(f'ThePornDB: {e}')
         notes.append(f'search: {q}')
@@ -3687,8 +3856,8 @@ def find_scene_candidates(conn, source, clues, query=None, which='both'):
                     notes.append(f"file fingerprint: {len(fp_scenes)} scene{'' if len(fp_scenes) == 1 else 's'}")
             except ExtDBError as e:
                 notes.append(f'fingerprint lookup unavailable: {e}')
-        if not (len(fp_scenes) == 1 and fp_scenes[0].get('fingerprint', {}).get('submissions', 0)
-                > fp_scenes[0].get('fingerprint', {}).get('reports', 0)):     # one trusted match: no need to search
+        if forced or not (len(fp_scenes) == 1 and fp_scenes[0].get('fingerprint', {}).get('submissions', 0)
+                          > fp_scenes[0].get('fingerprint', {}).get('reports', 0)):     # one trusted match: no need to search
             studios, networks = (sorted(x) for x in _linked_ids(clues, source))
             linked = [c['ext_id'] for c in clues['cast'] if c['ext_id']]
             if not use_stash:
@@ -3705,22 +3874,31 @@ def find_scene_candidates(conn, source, clues, query=None, which='both'):
                     add(scenes_query(source, {'performers': {'value': linked[:3], 'modifier': 'INCLUDES'},
                                               'date': {'value': clues['date'], 'modifier': 'EQUALS'}}), 'performer + date')
                     notes.append('performer + date')
-            names = [c['name'] for c in clues['cast'][:2]]
+            if use_stash and forced and linked and (studios or networks):      # your picks together, any date
+                who = {'value': linked[:3], 'modifier': 'INCLUDES'}
+                if studios:
+                    add(scenes_query(source, {'performers': who, 'studios': {'value': studios, 'modifier': 'INCLUDES'}}), 'performer + studio')
+                for nid in networks[:3]:
+                    add(scenes_query(source, {'performers': who, 'parentStudio': nid}), 'performer + studio')
+                notes.append('performer + studio')
+            names = [c['name'] for c in clues['cast'][:many]]
             studio_word = next((st['ext_name'] for s_ in clues['sites'] for st in s_['studios'] if st.get('link_kind') != 'network'), None) \
                 or next((st['ext_name'] for s_ in clues['sites'] for st in s_['studios']), None) \
                 or next((s_['value'].replace('.', ' ').replace('_', ' ') for s_ in clues['sites'] if s_.get('status') != 'not_on_db'), None)
             searches = []
             if clues['title']:
                 searches.append(' '.join(names + [clues['title']]))
-                if names and studio_word:
+                if studio_word and (names or forced.get('sites')):
                     searches.append(' '.join(names + [studio_word]))       # so a noisy title can't bury the scene
+                if forced.get('sites') and studio_word:
+                    searches.append(' '.join([studio_word, clues['title']]))
             else:
                 searches.append(' '.join(names + ([studio_word] if studio_word else []) + ([clues['date']] if clues['date'] else [])))
             for words in searches:
                 if use_stash and words.strip():
                     add(scenes_search(source, words), 'word search')
                     notes.append(f'word search: {words}')
-            for pid in linked[:2]:
+            for pid in linked[:many]:
                 try:
                     cat, cached = performer_catalog(conn, source, pid)
                     name = next((c['name'] for c in clues['cast'] if c['ext_id'] == pid), pid)
@@ -3731,7 +3909,7 @@ def find_scene_candidates(conn, source, clues, query=None, which='both'):
                     notes.append(f'performer scenes unavailable: {e}')
             if tpdb_on and clues['date']:
                 # your sites' ThePornDB links + the date (sub-sites of a linked network aren't searchable this way)
-                for sid in sorted(_linked_ids(clues, 'tpdb')[0])[:3]:
+                for sid in tpdb_sites:
                     try:
                         add(tpdb_scenes_on(sid, clues['date']), 'ThePornDB site + date')
                         notes.append('ThePornDB site + date')
@@ -3755,8 +3933,21 @@ def find_scene_candidates(conn, source, clues, query=None, which='both'):
                         add(movies, 'ThePornDB movie search')
                     add(tpdb_search('scene', clues.get('stem') or clues['title']), 'ThePornDB scene search')
                     notes.append('ThePornDB scene search')
+                    if forced:                      # your picks' names, and inside your sites
+                        words = ' '.join(names + ([clues['title']] if clues['title'] else []))
+                        if forced.get('cast') and words.strip():
+                            add(tpdb_search('scene', words, 25), 'ThePornDB scene search')
+                        for sid in (tpdb_sites if forced.get('sites') else []):
+                            add(tpdb_search('scene', words.strip() or clues.get('stem') or '', 25, site_id=sid), 'ThePornDB site search')
+                            notes.append('ThePornDB site search')
                 except ExtDBError as e:
                     notes.append(f'ThePornDB: {e}')
+    if forced:
+        n_all = len(found)
+        found = {k: v for k, v in found.items() if _forced_ok(v[0], clues, source)}
+        if n_all > len(found):
+            only = ' / '.join(x for x in (forced.get('cast') and 'cast', forced.get('sites') and 'site') if x)
+            notes.append(f'{n_all - len(found)} left out (not your {only})')
     cur_row = conn.execute('SELECT ext_source, ext_id FROM video_ext_link WHERE video_id = ?', (clues['video_id'],)).fetchone()
     out = []
     for sc, hows in found.values():
@@ -3902,6 +4093,8 @@ class ScenePathBody(BaseModel):
     query: Optional[str] = None
     source: Optional[str] = None
     sources: Optional[str] = 'both'        # which databases to search: both | stashdb | tpdb
+    cast: Optional[List[str]] = None       # only scenes with one of these performers
+    sites: Optional[List[str]] = None      # only scenes on these sites
 
 
 class SceneLinkBody(BaseModel):
@@ -3927,7 +4120,8 @@ def scene_get(path: str = Query(...), model=Depends(get_model)):
         ensure_schema()
         conn = _conn()
         clues = video_clues(conn, path)
-        return {'success': True, 'clues': clues, 'link': _scene_link_public(conn, clues['video_id']),
+        return {'success': True, 'clues': _public_clues(clues), 'link': _scene_link_public(conn, clues['video_id']),
+                'site_names': sorted((g['display'] for g in _site_groups(conn).values()), key=str.lower),
                 'library_sources': library_sources(conn, clues['library'])}
     except Exception as e:
         return _err(e)
@@ -3939,9 +4133,9 @@ def scene_search(body: ScenePathBody, model=Depends(get_model)):
         ensure_schema()
         source = _source(body.source)
         conn = _conn()
-        clues = video_clues(conn, body.path)
+        clues = _force_clues(conn, video_clues(conn, body.path), body.cast, body.sites)
         results, notes = find_scene_candidates(conn, source, clues, body.query, body.sources or 'both')
-        return {'success': True, 'clues': clues, 'results': results, 'notes': notes, 'source_label': SOURCES[source]['label']}
+        return {'success': True, 'clues': _public_clues(clues), 'results': results, 'notes': notes, 'source_label': SOURCES[source]['label']}
     except Exception as e:
         return _err(e)
 
@@ -5008,6 +5202,8 @@ def _bulk_scene_one(conn, video_id, path, which, apply_safe):
         why.append(f'score below {SCENE_AUTO_MIN_SCORE}')
     if lead < SCENE_AUTO_MIN_LEAD:
         why.append(f'only {lead} ahead of the next')
+    if any(r.startswith('different orientation') for r in top['reasons']):
+        why.append('different orientation')
     if len(sig) < SCENE_AUTO_MIN_SIGNALS and 'fingerprint' not in sig:      # the file's own fingerprint is enough
         why.append('only ' + (', '.join(sorted(sig)) if sig else 'no') + ' strong signal' + ('' if len(sig) == 1 else 's'))
     if why:
