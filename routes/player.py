@@ -130,7 +130,7 @@ def _hls_opts(audio, max_kbps):
 
 
 def stream_list(conn, path, settings=None):
-    """-> {video_id, duration, width, height, codec, cache_id, sources} for one file."""
+    """-> {video_id, duration, width, height, codec, fps, cache_id, sources} for one file."""
     row = _file_row(conn, path)
     if not row:
         raise FileNotFoundError('Not in your library: ' + path)
@@ -147,7 +147,7 @@ def stream_list(conn, path, settings=None):
                         'res': r, 'likely': True, 'type': 'application/x-mpegURL', 'src': hls_url(path, r)})
     cache_id = MediaHandler._get_cache_key(path, row[0], row[1])
     return {'video_id': row[0], 'path': path, 'duration': duration, 'width': info['width'], 'height': info['height'],
-            'codec': codec, 'audio': info['audio'], 'audio_channels': info.get('audio_channels', 0),
+            'codec': codec, 'fps': info.get('fps', 0), 'audio': info['audio'], 'audio_channels': info.get('audio_channels', 0),
             'audio_codec': info.get('audio_codec', ''), 'bit_rate': info.get('bit_rate', 0), 'cache_id': cache_id, 'sources': sources,
             'start_source': pick_source(sources, s['default_source']), 'sprite': sprite_info(cache_id)}
 

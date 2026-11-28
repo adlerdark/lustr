@@ -4,13 +4,21 @@ A **clip** is a short GIF or video cut from one of your videos: a favourite mome
 
 ## Making a clip
 
-1. Play the video and find the moment. To pick an exact stretch, set an A-B loop first: press **L** at the start, then **L** at the end.
-2. Click **✂ Clip** in the player's top bar. (With a loop set it reads **✂ Clip the loop**.)
-3. In **✂ Make a clip**:
-   - Give it a **Title**.
-   - Adjust the start and end with **-1s**, **-.1**, **+.1**, **+1s**, or **now** for the player's current time. **▶ Preview** loops that stretch in the player.
-   - Choose the format: **WebM** (small and sharp), **MP4** (plays everywhere) or **GIF** (no sound, big files, so keep it short). Then the **Size (short side)**, **Frame rate**, **Shape** (**Original**, **Square 1:1** or **Vertical 9:16**, with where to crop), **Quality** (**Standard** or **High (bigger)**), and **Sound** (not for GIFs).
-4. Click **Make clip**. The player says **Clip queued**, and you can keep watching.
+1. Play the video and find the moment. (If you've set an A-B loop with **L**, the clip starts as that loop.)
+2. Click **✂ Clip** in the player's top bar. The clip editor opens under the video, which stays in view so you always see the frame you're on. Click **✂ Clip** again, **Cancel** or **Esc** to close it.
+3. Pick the part to keep on the timeline:
+   - The **yellow handles** are the In and Out points. Drag them, and the video shows the frame under the handle as you go.
+   - Drag the **clip itself** (between the handles) to slide the whole clip along while keeping its length.
+   - Click or drag **anywhere else** on the timeline to move the playhead (the red line).
+   - **Zoom** with the mouse wheel, **+** / **−**, or **fit** (zoom to the clip). **Shift+wheel** or **◀** / **▶** scroll. The thin bar above is the whole video: the white box is the part you're looking at, and you can click or drag there to look elsewhere.
+   - The handles snap to your markers. Hold **Alt** while dragging if you don't want that.
+4. Fine-tune it to the frame:
+   - **←** / **→** step one frame (**Shift**: 1 second, **Ctrl**: 10 seconds). **Space** plays and pauses.
+   - **I** starts the clip at the frame on screen. **O** ends it with the frame on screen, so that frame is the last one kept. **Shift+I** / **Shift+O** (or **Home** / **End**) jump to them.
+   - Next to **In** and **Out**: **‹** / **›** move that point one frame, **«** / **»** one second, and you can type a time (like 1:23.45). **Set** uses the frame on screen and **Go** shows it.
+   - **▶ Loop clip** (**L**) plays the clip over and over, and the loop follows the handles while you adjust them.
+5. On the right, give it a **Title** and choose the format: **WebM** (small and sharp), **MP4** (plays everywhere) or **GIF** (no sound, big files, so keep it short). Then set the **Size (short side)**, **Frame rate**, **Shape** (**Original**, **Square 1:1** or **Vertical 9:16**, with where to crop), **Quality** (**Standard** or **High (bigger)**) and **Sound** (not for GIFs). A clip can be up to 60 seconds; past that, the clip turns red.
+6. Click **Make clip**. The player says **Clip queued**, and you can keep watching.
 
 ## Your clips
 

@@ -647,7 +647,8 @@
                 infoClips: [],                 // File Info: clips made from the open video
                 chapterJob: null, chapterJobTimer: null,   // Settings: import chapters from all videos
                 clipMk: { open: false, path: '', video: null, title: '', start: 0, end: 10, dur: 0, format: 'webm', size: 720, fps: 0,
-                          shape: 'original', cx: 0.5, cy: 0.5, audio: true, quality: 'standard', busy: false, error: '', thumb: '', w: 0, h: 0 },
+                          shape: 'original', cx: 0.5, cy: 0.5, audio: true, quality: 'standard', busy: false, error: '', thumb: '', w: 0, h: 0,
+                          rate: 30, now: 0, v0: 0, v1: 30, tw: 0, drag: null, pending: null, looping: false, hadLoop: false },   // the clip editor's timeline
                 clipsWin: { open: false, rows: [], total: 0, page: 1, loading: false, status: null, timer: null,
                             format: '', q: '', cast: '', library: '', video_id: '', label: '', sort: 'newest', hover: null, big: null },
                 cc: { loaded: false, settings: null, models: [], whisper: false, status: null, busy: false, msg: '', libsText: '',
@@ -13128,7 +13129,11 @@ No metadata is changed.`)) return;
                     try {
                         const base = new URL(info.vtt, location.origin).href;
                         const cues = this.npParseVtt(await (await fetch(info.vtt)).text(), base);
-                        if (this.npPlayer() === p && cues.length) { this.npThumbHover(p, cues); this.npStripBuild(cues); }
+                        if (this.npPlayer() === p && cues.length) {
+                            window.lustrNP.cues = cues;                // the clip editor's timeline uses them too
+                            window.lustrNP.cueSheet = { w: Math.max(...cues.map(c => c.x + c.w)), h: Math.max(...cues.map(c => c.y + c.h)) };
+                            this.npThumbHover(p, cues); this.npStripBuild(cues);
+                        }
                     } catch (e) { /* no previews */ }
                 },
 
@@ -13547,13 +13552,15 @@ No metadata is changed.`)) return;
                     const tag = (e.target && e.target.tagName) || '';
                     if (e.key === 'Escape') {
                         e.preventDefault();
-                        if (this.np.mk.open) this.np.mk.open = false;            // the marker form first, then the list
+                        if (this.clipMk.open) this.clipClose();                  // the clip editor first
+                        else if (this.np.mk.open) this.np.mk.open = false;       // the marker form, then the list
                         else if (this.np.panel) this.np.panel = false;
                         else if (!document.fullscreenElement) this.npClose();
                         return;
                     }
                     if (!p || ['INPUT', 'TEXTAREA', 'SELECT'].includes(tag)) return;
                     if ((e.key === ' ' || e.key === 'Enter') && tag === 'BUTTON') return;      // a focused control handles it
+                    if (this.clipMk.open && this.clipKey(e)) { e.preventDefault(); return; }   // the clip editor's frame keys
                     const dur = p.duration() || 0, now = p.currentTime() || 0;
                     const seek = x => p.currentTime(Math.max(0, dur ? Math.min(dur - 0.5, x) : x));
                     const step = e.shiftKey ? 5 : (e.ctrlKey || e.altKey) ? 60 : 10;
@@ -13594,6 +13601,8 @@ No metadata is changed.`)) return;
                     const sv = document.getElementById('npStripView');
                     if (sv) sv.innerHTML = '';
                     np.stripReady = false;
+                    this.clipMk.open = false;
+                    window.lustrNP.cues = null;
                     np.open = false;
                     TimerManager.videoPlaying(false);
                 },
@@ -13665,48 +13674,329 @@ No metadata is changed.`)) return;
                 },
 
                 // ----- clips: GIFs and short videos (clips.py) -----
-                clipFmtTime(s) {
+                // The clip editor docks under the new player (the video stays in view): a zoomable timeline with
+                // the seek-bar previews, In / Out handles to drag, the part between them to slide as one, a playhead
+                // to scrub, and frame-exact keys. Times are kept on frame boundaries: In = the first frame kept,
+                // Out = just after the last one (the frame on screen when you press O is kept).
+                clipRate() { return this.clipMk.rate || 30; },
+                clipFrame(t) { return Math.floor((+t || 0) * this.clipRate() + 1e-4); },              // the frame on screen at t
+                clipAt(f) { return +(Math.max(0, f) / this.clipRate()).toFixed(4); },                  // frame f's start
+                clipLen() { return Math.max(0, this.clipMk.end - this.clipMk.start); },
+                clipLenFrames() { return Math.round(this.clipLen() * this.clipRate()); },
+                clipTC(s) {                                       // 1:23.456 (h:mm:ss.mmm past an hour)
                     s = Math.max(0, +s || 0);
-                    const m = Math.floor(s / 60), r = (s - m * 60).toFixed(1);
-                    return `${m}:${r.padStart(4, '0')}`;
+                    const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, r = (s - Math.floor(s / 60) * 60).toFixed(3).padStart(6, '0');
+                    return h ? `${h}:${String(m).padStart(2, '0')}:${r}` : `${m}:${r}`;
                 },
-                // open the clip maker on the new player's video: the A-B loop if set, else 10 s from now
+                clipParseTC(text) {                               // "1:23.4", "83.4", "0:01:23" -> seconds (NaN if not a time)
+                    const p = String(text || '').trim().split(':');
+                    if (!p.length || p.length > 3 || p.some(x => x === '' || isNaN(+x))) return NaN;
+                    return p.reduce((a, x) => a * 60 + +x, 0);
+                },
+                // open the editor on the new player's video: the A-B loop if set, else 10 s from now
                 clipOpen() {
                     const np = this.np, p = this.npPlayer();
                     if (!np.data || !np.video) return;
-                    const now = p ? p.currentTime() : 0, dur = np.data.duration || 0;
-                    let start = now, end = Math.min(dur || now + 10, now + 10);
-                    if (np.loopA !== null && np.loopB !== null) { start = np.loopA; end = np.loopB; }
-                    const v = np.video, t0 = Math.floor(start);
-                    Object.assign(this.clipMk, {
-                        open: true, path: v.path, video: v, dur, start: +start.toFixed(2), end: +end.toFixed(2),
+                    const C = this.clipMk, dur = np.data.duration || 0;
+                    C.rate = np.data.fps || 30;
+                    const now = p ? p.currentTime() : 0;
+                    let fs = this.clipFrame(now), fe = fs + Math.round(10 * C.rate);
+                    if (np.loopA !== null && np.loopB !== null) { fs = this.clipFrame(np.loopA); fe = Math.round(np.loopB * C.rate); }
+                    if (dur) fe = Math.min(fe, Math.floor(dur * C.rate));
+                    if (fe <= fs) fe = fs + 1;
+                    const v = np.video, t0 = Math.floor(fs / C.rate);
+                    Object.assign(C, {
+                        open: true, path: v.path, video: v, dur, start: this.clipAt(fs), end: this.clipAt(fe), now,
                         title: `${v.title || (v.path || '').split('/').pop().replace(/\.[^.]+$/, '')} @ ${Math.floor(t0 / 60)}:${String(t0 % 60).padStart(2, '0')}`,
-                        w: np.data.width || 0, h: np.data.height || 0, busy: false, error: '',
+                        w: np.data.width || 0, h: np.data.height || 0, busy: false, error: '', drag: null, pending: null,
+                        looping: false, hadLoop: np.loopA !== null && np.loopB !== null,
                         thumb: np.video?.thumb || (np.data.cache_id ? `/cache/${np.data.cache_id}/thumb_0.webp` : '')
                     });
                     if (p && !p.paused()) p.pause();
+                    this.clipFit();
+                    this.$nextTick(() => { this.clipMeasure(); this.clipTick(); });
+                },
+                clipClose() {
+                    const C = this.clipMk, np = this.np;
+                    if (C.looping && !C.hadLoop) { np.loopA = null; np.loopB = null; }      // the preview's loop, not yours
+                    Object.assign(C, { open: false, looping: false, drag: null, pending: null });
+                },
+                clipMeasure() {
+                    const el = document.getElementById('clipTrack');
+                    if (el) this.clipMk.tw = el.clientWidth;
+                },
+                // every animation frame while open: the playhead, seeks asked for while the player was busy, following
+                // the playhead while it plays, and panning while a handle is dragged past an edge
+                clipTick() {
+                    const C = this.clipMk;
+                    if (!C.open) { this._clipRaf = null; return; }
+                    cancelAnimationFrame(this._clipRaf);
+                    const p = this.npPlayer();
+                    if (p) {
+                        if (C.pending !== null && !p.seeking()) { const t = C.pending; C.pending = null; p.currentTime(t); }
+                        if (C.pending === null && !p.seeking()) {
+                            const n = +(p.currentTime() || 0);
+                            if (Math.abs(n - C.now) > 1e-3) C.now = n;
+                        }
+                        if (!p.paused() && !C.drag && (C.now > C.v1 || C.now < C.v0)) {
+                            const w = C.v1 - C.v0;
+                            this.clipView(C.now - w * 0.1, w);
+                        }
+                    }
+                    const d = C.drag;
+                    if (d && d.edge && d.kind !== 'ov') {
+                        const w = C.v1 - C.v0;
+                        this.clipView(C.v0 + d.edge * (w / (C.tw || 800)) * 0.15, w);
+                        this.clipDragTo(d.lastX, d.alt);
+                    }
+                    this._clipRaf = requestAnimationFrame(() => this.clipTick());
+                },
+                // show time t in the player: seeks queue up so a fast drag or held arrow doesn't pile them on
+                clipShow(t) {
+                    const C = this.clipMk, max = C.dur ? C.dur - 0.05 : 1e9;
+                    t = Math.max(0, Math.min(max, t));
+                    C.now = t;
+                    C.pending = t;
+                    const p = this.npPlayer();
+                    if (p && !p.paused()) p.pause();
+                },
+                clipShowFrame(f) { this.clipShow((f + 0.5) / this.clipRate()); },        // mid-frame: lands on it in every browser
+                // the timeline's window [v0, v1]
+                clipView(v0, w) {
+                    const C = this.clipMk, dur = C.dur || Math.max(C.end * 2, 60);
+                    w = Math.max(Math.min(1, dur), Math.min(dur, w));
+                    C.v0 = Math.max(0, Math.min(dur - w, v0));
+                    C.v1 = C.v0 + w;
+                },
+                clipFit() {                                       // the clip, with room either side
+                    const C = this.clipMk, len = this.clipLen(), w = Math.max(len * 3, 10);
+                    this.clipView(C.start + len / 2 - w / 2, w);
+                },
+                clipZoom(factor, at = null) {                     // factor < 1 zooms in, around time `at` (default: the playhead / clip)
+                    const C = this.clipMk, w = C.v1 - C.v0;
+                    if (at === null) at = (C.now >= C.v0 && C.now <= C.v1) ? C.now : (C.start + C.end) / 2;
+                    const k = (at - C.v0) / (w || 1), nw = w * factor;
+                    this.clipView(at - k * nw, nw);
+                },
+                clipWheel(e) {
+                    const C = this.clipMk, w = C.v1 - C.v0;
+                    if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) {       // pan
+                        this.clipView(C.v0 + ((e.deltaX || e.deltaY) / (C.tw || 800)) * w, w);
+                        return;
+                    }
+                    this.clipZoom(e.deltaY > 0 ? 1.25 : 0.8, this.clipTimeAtX(e.clientX));
+                },
+                clipX(t) { const C = this.clipMk; return ((t - C.v0) / ((C.v1 - C.v0) || 1)) * 100; },     // % across the timeline
+                clipTimeAtX(clientX, id = 'clipTrack') {
+                    const C = this.clipMk, el = document.getElementById(id);
+                    if (!el) return 0;
+                    const r = el.getBoundingClientRect(), k = (clientX - r.left) / (r.width || 1);
+                    if (id === 'clipOv') return k * (C.dur || 0);
+                    return C.v0 + k * (C.v1 - C.v0);
+                },
+                // drag: 'in' / 'out' (a handle), 'body' (the clip, both ends together), 'scrub' (the playhead), 'ov' (the overview)
+                clipDown(e, kind) {
+                    if (e.button > 0) return;
+                    e.preventDefault();
+                    const C = this.clipMk, t = this.clipTimeAtX(e.clientX, kind === 'ov' ? 'clipOv' : 'clipTrack');
+                    this.clipMeasure();
+                    C.drag = { kind, grab: t - C.start, lastX: e.clientX, edge: 0, alt: e.altKey };
+                    const move = ev => {
+                        if (!C.drag) return;
+                        const el = document.getElementById(kind === 'ov' ? 'clipOv' : 'clipTrack'), r = el.getBoundingClientRect();
+                        C.drag.lastX = ev.clientX;
+                        C.drag.alt = ev.altKey;
+                        C.drag.edge = ev.clientX < r.left ? ev.clientX - r.left : ev.clientX > r.right ? ev.clientX - r.right : 0;
+                        this.clipDragTo(ev.clientX, ev.altKey);
+                    };
+                    const up = () => {
+                        C.drag = null;
+                        window.removeEventListener('pointermove', move);
+                        window.removeEventListener('pointerup', up);
+                        window.removeEventListener('pointercancel', up);
+                    };
+                    window.addEventListener('pointermove', move);
+                    window.addEventListener('pointerup', up);
+                    window.addEventListener('pointercancel', up);
+                    this.clipDragTo(e.clientX, e.altKey);
+                },
+                clipSnap(t, alt) {                                // to a marker within 8 px (hold Alt not to)
+                    const C = this.clipMk;
+                    if (alt) return t;
+                    const tol = 8 * (C.v1 - C.v0) / (C.tw || 800);
+                    let best = t, bd = tol;
+                    for (const m of this.np.markers || []) {
+                        for (const s of [m.seconds, m.end_seconds]) {
+                            if (s == null) continue;
+                            const dd = Math.abs(s - t);
+                            if (dd < bd) { bd = dd; best = s; }
+                        }
+                    }
+                    return best;
+                },
+                clipDragTo(clientX, alt) {
+                    const C = this.clipMk, d = C.drag;
+                    if (!d) return;
+                    const rate = this.clipRate(), last = C.dur ? Math.floor(C.dur * rate) : 1e9;
+                    if (d.kind === 'ov') {
+                        const t = this.clipTimeAtX(clientX, 'clipOv'), w = C.v1 - C.v0;
+                        this.clipView(t - w / 2, w);
+                        return;
+                    }
+                    const t = this.clipTimeAtX(clientX);
+                    if (d.kind === 'scrub') { this.clipShow(t); return; }
+                    const fs = this.clipFrame(this.clipMk.start), fe = Math.round(C.end * rate);
+                    if (d.kind === 'in') {
+                        const f = Math.max(0, Math.min(fe - 1, Math.round(this.clipSnap(t, alt) * rate)));
+                        C.start = this.clipAt(f);
+                        this.clipShowFrame(f);
+                    } else if (d.kind === 'out') {
+                        const f = Math.min(last, Math.max(fs + 1, Math.round(this.clipSnap(t, alt) * rate)));
+                        C.end = this.clipAt(f);
+                        this.clipShowFrame(f - 1);
+                    } else if (d.kind === 'body') {                 // either end snaps to a marker
+                        const n = fe - fs, len = n / rate, at = t - d.grab, a = this.clipSnap(at, alt);
+                        let f = Math.round((a !== at ? a : this.clipSnap(at + len, alt) - len) * rate);
+                        f = Math.max(0, Math.min(last - n, f));
+                        C.start = this.clipAt(f);
+                        C.end = this.clipAt(f + n);
+                        this.clipShowFrame(f);
+                    }
+                    this.clipLoopSync();
+                },
+                // In / Out from the playhead, the fields and the buttons
+                clipSetIn(f = null) {
+                    const C = this.clipMk, fe = Math.round(C.end * this.clipRate());
+                    f = f === null ? this.clipFrame(C.now) : f;
+                    f = Math.max(0, f);
+                    C.start = this.clipAt(f);
+                    if (f >= fe) C.end = this.clipAt(f + 1);
+                    this.clipLoopSync();
+                },
+                clipSetOut(f = null) {                            // f = the frame after the last one kept
+                    const C = this.clipMk, rate = this.clipRate(), fs = this.clipFrame(C.start);
+                    f = f === null ? this.clipFrame(C.now) + 1 : f;
+                    if (C.dur) f = Math.min(f, Math.floor(C.dur * rate));
+                    C.end = this.clipAt(f);
+                    if (f <= fs) C.start = this.clipAt(f - 1);
+                    this.clipLoopSync();
+                },
+                clipNudge(which, frames) {                        // move In or Out by some frames, and show it
+                    const C = this.clipMk;
+                    if (which === 'start') {
+                        const f = this.clipFrame(C.start) + frames;
+                        this.clipSetIn(f);
+                        this.clipShowFrame(this.clipFrame(C.start));
+                    } else {
+                        this.clipSetOut(Math.round(C.end * this.clipRate()) + frames);
+                        this.clipShowFrame(Math.round(C.end * this.clipRate()) - 1);
+                    }
+                    this.clipKeepInView(which === 'start' ? C.start : C.end);
+                },
+                clipTyped(which, text) {
+                    const t = this.clipParseTC(text);
+                    if (isNaN(t)) return;
+                    if (which === 'start') this.clipSetIn(Math.round(t * this.clipRate()));
+                    else this.clipSetOut(Math.round(t * this.clipRate()));
+                    this.clipGo(which);
+                },
+                clipGo(which) {                                   // the playhead to In (its first frame) or Out (its last)
+                    const C = this.clipMk;
+                    if (which === 'start') this.clipShowFrame(this.clipFrame(C.start));
+                    else this.clipShowFrame(Math.round(C.end * this.clipRate()) - 1);
+                    this.clipKeepInView(C.now);
+                },
+                clipKeepInView(t) {
+                    const C = this.clipMk, w = C.v1 - C.v0;
+                    if (t < C.v0 || t > C.v1) this.clipView(t - w / 2, w);
+                },
+                clipStepFrames(frames) {                                // the playhead by some frames
+                    const C = this.clipMk;
+                    this.clipShowFrame(this.clipFrame(C.now) + frames);
+                    this.clipKeepInView(C.now);
+                },
+                // play the clip round and round (the player's A-B loop); it follows the handles while on
+                clipPreview() {
+                    const C = this.clipMk, p = this.npPlayer();
+                    if (!p) return;
+                    if (C.looping) {
+                        C.looping = false;
+                        if (!C.hadLoop) { this.np.loopA = null; this.np.loopB = null; }
+                        p.pause();
+                        return;
+                    }
+                    C.looping = true;
+                    this.clipLoopSync();
+                    C.pending = null;
+                    p.currentTime(C.start);
+                    const r = p.play(); if (r && r.catch) r.catch(() => {});
+                },
+                clipLoopSync() {
+                    const C = this.clipMk;
+                    if (C.looping) { this.np.loopA = C.start; this.np.loopB = C.end; }
+                },
+                // the timeline's tick marks: labels about every 90 px, frame ticks when zoomed in close
+                clipTicks() {
+                    const C = this.clipMk, w = C.v1 - C.v0, px = (C.tw || 800) / (w || 1), rate = this.clipRate();
+                    if (!w) return [];
+                    const steps = [1 / rate, 0.1, 0.25, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600];
+                    const major = steps.find(s => s * px >= 90) || 3600;
+                    const minor = px / rate >= 6 && major > 1 / rate ? 1 / rate : major / 5;
+                    const out = [], isMajor = t => Math.abs(t / major - Math.round(t / major)) < 1e-6;
+                    for (let i = Math.ceil(C.v0 / major - 1e-6); i * major <= C.v1 + 1e-9 && out.length < 100; i++) {
+                        const t = i * major;
+                        out.push({ k: 'M' + i, x: this.clipX(t), major: true,
+                                   label: major < 1 ? this.clipTC(t).replace(/0+$/, '').replace(/\.$/, '') : this.clipTC(t).replace(/\.000$/, '') });
+                    }
+                    for (let i = Math.ceil(C.v0 / minor - 1e-6); i * minor <= C.v1 + 1e-9 && out.length < 500; i++) {
+                        if (!isMajor(i * minor)) out.push({ k: 'm' + i, x: this.clipX(i * minor), major: false, label: '' });
+                    }
+                    return out;
+                },
+                // the seek-bar preview tiles across the timeline's window
+                clipTiles() {
+                    const C = this.clipMk, cues = window.lustrNP && window.lustrNP.cues, W = C.tw || 0, w = C.v1 - C.v0;
+                    if (!cues || !cues.length || !W || !w) return [];
+                    const H = 52, c0 = cues[0], tw = Math.max(40, c0.w * H / c0.h), n = Math.ceil(W / tw);
+                    const scale = H / c0.h;
+                    const sheetW = (window.lustrNP.cueSheet || {}).w, sheetH = (window.lustrNP.cueSheet || {}).h;
+                    const out = [];
+                    for (let i = 0; i < n; i++) {
+                        const at = C.v0 + ((i + 0.5) * tw / W) * w;
+                        const c = cues.find(q => at >= q.start && at < q.end) || cues[cues.length - 1];
+                        out.push({ k: i, style: `left:${i * tw}px;width:${tw}px;height:${H}px;background-image:url("${c.url}");` +
+                                               `background-size:${sheetW * scale}px ${sheetH * scale}px;background-position:-${c.x * scale}px -${c.y * scale}px` });
+                    }
+                    return out;
+                },
+                // editor keys (the player's own keys handle the rest: Space plays / pauses, up / down is the volume)
+                clipKey(e) {
+                    const C = this.clipMk, k = e.key, rate = this.clipRate();
+                    const big = e.shiftKey ? Math.round(rate) : (e.ctrlKey || e.altKey) ? Math.round(rate * 10) : 1;
+                    switch (k) {
+                        case 'ArrowLeft': case ',': this.clipStepFrames(-big); return true;
+                        case 'ArrowRight': case '.': this.clipStepFrames(big); return true;
+                        case 'i': this.clipSetIn(); return true;
+                        case 'o': this.clipSetOut(); return true;
+                        case 'I': case 'Home': this.clipGo('start'); return true;
+                        case 'O': case 'End': this.clipGo('end'); return true;
+                        case 'l': case 'L': this.clipPreview(); return true;
+                        case '+': case '=': this.clipZoom(0.67); return true;
+                        case '-': case '_': this.clipZoom(1.5); return true;
+                        case '\\': this.clipFit(); return true;
+                        case 'n': case 'N': case 'p': case 'P': case 'MediaTrackNext': case 'MediaTrackPrevious':
+                            return true;                          // not off to another video mid-edit
+                    }
+                    if (/^[0-9]$/.test(k) || k === '[' || k === ']') {     // the player's jumps: the timeline follows
+                        setTimeout(() => this.clipKeepInView(C.now), 50);
+                    }
+                    return false;
                 },
                 clipSetFormat(f) {
                     const C = this.clipMk;
                     C.format = f;
                     if (f === 'gif') { C.size = 480; C.fps = 15; C.audio = false; }
                     else { if (C.fps === 15 || C.fps === 20) C.fps = 0; if (C.size === 480) C.size = 720; }
-                },
-                clipNudge(which, d) {
-                    const C = this.clipMk, max = C.dur || 1e9;
-                    C[which] = +Math.max(0, Math.min(max, (+C[which] || 0) + d)).toFixed(2);
-                },
-                clipToNow(which) {
-                    const p = this.npPlayer();
-                    if (p) this.clipMk[which] = +p.currentTime().toFixed(2);
-                },
-                clipPreview() {
-                    const p = this.npPlayer(), C = this.clipMk, np = this.np;
-                    if (!p) return;
-                    np.loopA = C.start;
-                    np.loopB = C.end;                      // the player's A-B loop plays it round and round
-                    p.currentTime(C.start);
-                    const r = p.play(); if (r && r.catch) r.catch(() => {});
                 },
                 clipWarn() {
                     const C = this.clipMk, len = C.end - C.start;
@@ -13730,7 +14020,7 @@ No metadata is changed.`)) return;
                         await this.extDbPostAny('/api/clips', { path: a.path, start: a.at, end: Math.min(C.end - off, a.end), format: C.format, shape: C.shape,
                                                                  size: C.size, fps: C.fps, cx: C.cx, cy: C.cy, audio: C.audio,
                                                                  quality: C.quality, title: C.title });
-                        C.open = false;
+                        this.clipClose();
                         this.npChip('Clip queued - it appears under Clips when ready');
                     } catch (e) { C.error = e.message; } finally { C.busy = false; }
                 },
@@ -21539,78 +21829,6 @@ No metadata is changed.`)) return;
         </div>
         </div><!-- end of the main column (flex-1 flex flex-col); the modals below sit outside it, as they always have -->
 
-        <!-- Clip maker (from the new player) -->
-        <div x-show="clipMk.open" x-cloak class="fixed inset-0 z-[150] bg-black/70 flex items-end sm:items-center justify-center p-2 sm:p-4">
-            <div class="bg-gray-800 rounded-lg w-full max-w-xl p-4 shadow-2xl text-sm space-y-3 max-h-[95vh] overflow-y-auto" @click.outside="clipMk.open = false">
-                <div class="flex items-center gap-2">
-                    <h2 class="font-bold flex-1">✂ Make a clip</h2>
-                    <button @click="clipMk.open = false" class="text-gray-400 hover:text-white text-xl">✕</button>
-                </div>
-                <input type="text" x-model="clipMk.title" class="w-full bg-gray-900 border border-gray-700 rounded px-2 py-1" placeholder="Title">
-                <template x-for="which in ['start', 'end']" :key="which">
-                    <div class="flex flex-wrap items-center gap-1">
-                        <span class="w-12 text-gray-400" x-text="which === 'start' ? 'Start' : 'End'"></span>
-                        <button @click="clipNudge(which, -1)" class="px-1.5 rounded bg-gray-700 hover:bg-gray-600">-1s</button>
-                        <button @click="clipNudge(which, -0.1)" class="px-1.5 rounded bg-gray-700 hover:bg-gray-600">-.1</button>
-                        <span class="w-16 text-center font-mono" x-text="clipFmtTime(clipMk[which])"></span>
-                        <button @click="clipNudge(which, 0.1)" class="px-1.5 rounded bg-gray-700 hover:bg-gray-600">+.1</button>
-                        <button @click="clipNudge(which, 1)" class="px-1.5 rounded bg-gray-700 hover:bg-gray-600">+1s</button>
-                        <button @click="clipToNow(which)" class="px-1.5 rounded bg-gray-700 hover:bg-gray-600" title="Use the player's current time">now</button>
-                    </div>
-                </template>
-                <div class="flex items-center gap-2 text-xs text-gray-400">
-                    <span x-text="'Length: ' + Math.max(0, clipMk.end - clipMk.start).toFixed(1) + ' s'"></span>
-                    <button @click="clipPreview()" class="px-2 py-0.5 rounded bg-gray-700 hover:bg-gray-600 text-gray-200" title="Loop this part in the player">▶ Preview</button>
-                </div>
-                <div class="flex flex-wrap gap-1">
-                    <template x-for="f in [['webm', 'WebM'], ['mp4', 'MP4'], ['gif', 'GIF']]" :key="f[0]">
-                        <button @click="clipSetFormat(f[0])" class="px-3 py-1 rounded" :class="clipMk.format === f[0] ? 'bg-blue-600 text-white' : 'bg-gray-700 text-gray-300 hover:bg-gray-600'" x-text="f[1]"></button>
-                    </template>
-                    <span class="text-xs text-gray-500 self-center ml-1" x-text="{ webm: 'small & sharp, like RedGIFs', mp4: 'plays everywhere', gif: 'no sound, big files - keep it short' }[clipMk.format]"></span>
-                </div>
-                <div class="grid grid-cols-2 gap-2 text-xs">
-                    <label class="flex flex-col gap-1"><span class="text-gray-400">Size (short side)</span>
-                        <select x-model.number="clipMk.size" class="bg-gray-900 border border-gray-700 rounded px-1 py-1">
-                            <template x-for="s in [240, 360, 480, 720, 1080, 0]" :key="s"><option :value="s" :selected="clipMk.size === s" x-text="s ? s + 'p' : 'Original'"></option></template>
-                        </select></label>
-                    <label class="flex flex-col gap-1"><span class="text-gray-400">Frame rate</span>
-                        <select x-model.number="clipMk.fps" class="bg-gray-900 border border-gray-700 rounded px-1 py-1">
-                            <template x-for="f in (clipMk.format === 'gif' ? [10, 15, 20, 24] : [0, 24, 30])" :key="f"><option :value="f" :selected="clipMk.fps === f" x-text="f ? f + ' fps' : 'Original'"></option></template>
-                        </select></label>
-                    <label class="flex flex-col gap-1"><span class="text-gray-400">Shape</span>
-                        <select x-model="clipMk.shape" class="bg-gray-900 border border-gray-700 rounded px-1 py-1">
-                            <option value="original">Original</option><option value="square">Square 1:1</option><option value="vertical">Vertical 9:16</option>
-                        </select></label>
-                    <label class="flex flex-col gap-1"><span class="text-gray-400">Quality</span>
-                        <select x-model="clipMk.quality" class="bg-gray-900 border border-gray-700 rounded px-1 py-1">
-                            <option value="standard">Standard</option><option value="high">High (bigger)</option>
-                        </select></label>
-                </div>
-                <div x-show="clipMk.shape !== 'original'" class="space-y-1">
-                    <div class="relative w-full bg-gray-900 rounded overflow-hidden" :style="`aspect-ratio: ${clipMk.w || 16} / ${clipMk.h || 9}`">
-                        <img x-show="clipMk.thumb" :src="clipMk.thumb" class="absolute inset-0 w-full h-full object-cover opacity-60">
-                        <div class="absolute border-2 border-white"
-                             :style="(() => { const W = clipMk.w || 16, H = clipMk.h || 9, a = clipMk.shape === 'square' ? 1 : 9 / 16;
-                                              let w = 1, h = 1; if (W / H > a) w = a * H / W; else h = W / (a * H);
-                                              return { left: ((1 - w) * clipMk.cx * 100) + '%', top: ((1 - h) * clipMk.cy * 100) + '%', width: (w * 100) + '%', height: (h * 100) + '%' }; })()"></div>
-                    </div>
-                    <label class="flex items-center gap-2 text-xs text-gray-400">Position
-                        <input type="range" min="0" max="1" step="0.01" x-model.number="clipMk.cx" x-show="(clipMk.w / (clipMk.h || 1)) > (clipMk.shape === 'square' ? 1 : 9 / 16)" class="flex-1">
-                        <input type="range" min="0" max="1" step="0.01" x-model.number="clipMk.cy" x-show="(clipMk.w / (clipMk.h || 1)) <= (clipMk.shape === 'square' ? 1 : 9 / 16)" class="flex-1">
-                    </label>
-                </div>
-                <label x-show="clipMk.format !== 'gif'" class="flex items-center gap-2 cursor-pointer"><input type="checkbox" class="rounded" x-model="clipMk.audio"> Sound</label>
-                <p x-show="clipWarn()" class="text-xs text-yellow-400" x-text="clipWarn()"></p>
-                <p x-show="clipMk.error" class="text-xs text-red-400" x-text="clipMk.error"></p>
-                <div class="flex justify-end gap-2">
-                    <button @click="clipMk.open = false" class="px-3 py-1.5 rounded bg-gray-700 hover:bg-gray-600">Cancel</button>
-                    <button @click="clipMake()" :disabled="clipMk.busy || (clipMk.end - clipMk.start) <= 0 || (clipMk.end - clipMk.start) > 60"
-                            class="px-3 py-1.5 rounded bg-blue-600 hover:bg-blue-700 disabled:opacity-40" x-text="clipMk.busy ? 'Queuing…' : 'Make clip'"></button>
-                </div>
-                <p class="text-[11px] text-gray-500">Clips are made in the background and kept in lustr - open them from 🎞 Clips in the sidebar.</p>
-            </div>
-        </div>
-
         <!-- Clips window (sidebar 🎞 Clips) -->
         <div x-show="clipsWin.open" x-cloak class="fixed inset-0 z-[95] bg-black/80 flex items-center justify-center p-2 sm:p-4">
             <div class="relative bg-gray-800 rounded-lg w-full max-w-6xl h-[92vh] p-4 shadow-2xl flex flex-col" @click.outside="if (!clipsWin.big) clipsClose()">
@@ -22993,7 +23211,8 @@ No metadata is changed.`)) return;
                     @click="npCCMake()" :disabled="!!np.data?.captions?.queued"
                     class="px-2 py-1 rounded text-xs bg-gray-800 text-gray-300 hover:text-white hover:bg-gray-700 disabled:opacity-70"
                     title="Make captions for this video on this server (Whisper) - the CC menu appears when they're ready" x-text="npCCLabel()"></button>
-            <button x-show="np.data" @click="clipOpen()" class="px-2 py-1 rounded text-xs bg-gray-800 text-gray-300 hover:text-white hover:bg-gray-700"
+            <button x-show="np.data" @click="clipMk.open ? clipClose() : clipOpen()" class="px-2 py-1 rounded text-xs"
+                    :class="clipMk.open ? 'bg-blue-700 text-white' : 'bg-gray-800 text-gray-300 hover:text-white hover:bg-gray-700'"
                     :title="np.loopA !== null && np.loopB !== null ? 'Make a GIF / short video of the A-B loop' : 'Make a GIF / short video from here (set an A-B loop with L to pick the part)'"
                     x-text="np.loopA !== null && np.loopB !== null ? '✂ Clip the loop' : '✂ Clip'"></button>
             <button @click="npClose()" class="px-2 py-1 rounded text-gray-300 hover:text-white hover:bg-gray-700" title="Close (Esc)">✕</button>
@@ -23061,8 +23280,163 @@ No metadata is changed.`)) return;
                 <button @click="np.chip = ''" class="text-gray-400 hover:text-white">✕</button>
             </div>
         </div>
+        <!-- clip editor: docked under the video, which stays in view as the monitor -->
+        <div x-show="clipMk.open" x-cloak class="flex-shrink-0 max-h-[60vh] overflow-y-auto bg-gray-950 border-t border-gray-800 text-sm text-gray-200 select-none"
+             @resize.window="clipMeasure()">
+            <div class="flex flex-col xl:flex-row gap-3 p-3">
+                <div class="flex-1 min-w-0 space-y-2">
+                    <div class="flex flex-wrap items-center gap-2">
+                        <span class="font-bold text-gray-100">✂ Clip</span>
+                        <input type="text" x-model="clipMk.title" class="flex-1 min-w-[10rem] bg-gray-900 border border-gray-700 rounded px-2 py-1 select-text" placeholder="Title">
+                        <span class="text-xs font-mono px-2 py-0.5 rounded" :class="clipLen() > 60 ? 'bg-red-900 text-red-100' : 'bg-gray-800 text-gray-300'"
+                              :title="clipLenFrames() + ' frames at ' + clipRate() + ' fps'" x-text="clipLen().toFixed(2) + ' s'"></span>
+                        <button @click="clipPreview()" class="px-2 py-1 rounded text-xs" :class="clipMk.looping ? 'bg-purple-700 text-white' : 'bg-gray-700 hover:bg-gray-600'"
+                                title="Play the clip round and round (L)" x-text="clipMk.looping ? '■ Stop loop' : '▶ Loop clip'"></button>
+                    </div>
+                    <!-- overview: the whole video; the white box is the part shown below - click or drag to move it -->
+                    <div id="clipOv" class="relative h-3 rounded bg-gray-800 cursor-pointer touch-none" @pointerdown="clipDown($event, 'ov')" title="The whole video - click or drag to look elsewhere">
+                        <template x-for="m in np.markers" :key="'cov' + m.id">
+                            <div class="absolute top-0 bottom-0 w-px bg-gray-500" :style="`left:${clipMk.dur ? m.seconds / clipMk.dur * 100 : 0}%`"></div>
+                        </template>
+                        <div class="absolute top-0 bottom-0 bg-yellow-400" :style="clipMk.dur ? `left:${clipMk.start / clipMk.dur * 100}%;width:max(2px, ${(clipMk.end - clipMk.start) / clipMk.dur * 100}%)` : ''"></div>
+                        <div class="absolute -top-0.5 -bottom-0.5 border border-white/80 rounded-sm pointer-events-none"
+                             :style="clipMk.dur ? `left:${clipMk.v0 / clipMk.dur * 100}%;width:max(4px, ${(clipMk.v1 - clipMk.v0) / clipMk.dur * 100}%)` : ''"></div>
+                        <div class="absolute -top-0.5 -bottom-0.5 w-0.5 bg-red-500 pointer-events-none" :style="clipMk.dur ? `left:${clipMk.now / clipMk.dur * 100}%` : ''"></div>
+                    </div>
+                    <!-- the timeline: drag the yellow handles for In / Out, the clip itself to slide it, anywhere else to scrub -->
+                    <div class="flex items-stretch gap-1">
+                        <button @click="clipView(clipMk.v0 - (clipMk.v1 - clipMk.v0) * 0.8, clipMk.v1 - clipMk.v0)" class="w-6 flex-shrink-0 rounded bg-gray-800 hover:bg-gray-700 text-gray-400" title="Back">◀</button>
+                        <div id="clipTrack" class="relative flex-1 h-[78px] overflow-hidden rounded bg-gray-900 cursor-crosshair touch-none"
+                             @pointerdown="clipDown($event, 'scrub')" @wheel.prevent="clipWheel($event)">
+                            <!-- ruler -->
+                            <div class="absolute inset-x-0 top-0 h-[22px] bg-gray-800/80 border-b border-gray-700">
+                                <template x-for="t in clipTicks()" :key="'ct' + t.k">
+                                    <div class="absolute bottom-0" :style="`left:${t.x}%`">
+                                        <div class="w-px" :class="t.major ? 'h-2.5 bg-gray-300' : 'h-1.5 bg-gray-500'"></div>
+                                        <span x-show="t.major" class="absolute bottom-2.5 left-1 text-[10px] leading-none font-mono text-gray-400 whitespace-nowrap" x-text="t.label"></span>
+                                    </div>
+                                </template>
+                            </div>
+                            <!-- preview tiles -->
+                            <div class="absolute inset-x-0 bottom-0 top-[22px] overflow-hidden bg-gray-900">
+                                <template x-for="tl in clipTiles()" :key="'cl' + tl.k">
+                                    <div class="absolute top-0 bg-no-repeat border-r border-black/60 opacity-80" :style="tl.style"></div>
+                                </template>
+                            </div>
+                            <!-- markers -->
+                            <template x-for="m in np.markers" :key="'ctm' + m.id">
+                                <div x-show="m.seconds >= clipMk.v0 && m.seconds <= clipMk.v1" class="absolute top-[22px] h-2 w-2 -ml-1 rotate-45 pointer-events-none"
+                                     :style="`left:${clipX(m.seconds)}%;background:${npMarkerColor(m.tag || m.title)}`" :title="npMarkerLabel(m)"></div>
+                            </template>
+                            <!-- outside the clip: dimmed -->
+                            <div class="absolute top-[22px] bottom-0 left-0 bg-black/60 pointer-events-none" :style="`width:${Math.max(0, Math.min(100, clipX(clipMk.start)))}%`"></div>
+                            <div class="absolute top-[22px] bottom-0 right-0 bg-black/60 pointer-events-none" :style="`width:${Math.max(0, Math.min(100, 100 - clipX(clipMk.end)))}%`"></div>
+                            <!-- the clip -->
+                            <div class="absolute top-[22px] bottom-0 border-y-2 cursor-grab active:cursor-grabbing"
+                                 :class="clipLen() > 60 ? 'border-red-500 bg-red-500/10' : 'border-yellow-400 bg-yellow-300/5'"
+                                 :style="`left:${clipX(clipMk.start)}%;width:${clipX(clipMk.end) - clipX(clipMk.start)}%`"
+                                 @pointerdown.stop="clipDown($event, 'body')" title="Drag to slide the whole clip (Alt: don't snap to markers)"></div>
+                            <div class="absolute top-[22px] bottom-0 w-3 -ml-3 rounded-l flex items-center justify-center cursor-ew-resize text-black text-xs font-bold"
+                                 :class="clipLen() > 60 ? 'bg-red-500' : 'bg-yellow-400 hover:bg-yellow-300'" :style="`left:${clipX(clipMk.start)}%`"
+                                 @pointerdown.stop="clipDown($event, 'in')" title="In - drag, or press I at the frame you want first">[</div>
+                            <div class="absolute top-[22px] bottom-0 w-3 rounded-r flex items-center justify-center cursor-ew-resize text-black text-xs font-bold"
+                                 :class="clipLen() > 60 ? 'bg-red-500' : 'bg-yellow-400 hover:bg-yellow-300'" :style="`left:${clipX(clipMk.end)}%`"
+                                 @pointerdown.stop="clipDown($event, 'out')" title="Out - drag, or press O at the frame you want last">]</div>
+                            <!-- playhead -->
+                            <div x-show="clipMk.now >= clipMk.v0 && clipMk.now <= clipMk.v1" class="absolute top-0 bottom-0 w-0.5 -ml-px bg-red-500 pointer-events-none z-10" :style="`left:${clipX(clipMk.now)}%`">
+                                <div class="absolute -top-px -left-[5px] w-0 h-0 border-x-[6px] border-x-transparent border-t-[8px] border-t-red-500"></div>
+                            </div>
+                        </div>
+                        <button @click="clipView(clipMk.v0 + (clipMk.v1 - clipMk.v0) * 0.8, clipMk.v1 - clipMk.v0)" class="w-6 flex-shrink-0 rounded bg-gray-800 hover:bg-gray-700 text-gray-400" title="Forward">▶</button>
+                        <div class="flex flex-col gap-1 flex-shrink-0">
+                            <button @click="clipZoom(0.5)" class="flex-1 px-2 rounded bg-gray-800 hover:bg-gray-700" title="Zoom in (+, or the mouse wheel)">+</button>
+                            <button @click="clipZoom(2)" class="flex-1 px-2 rounded bg-gray-800 hover:bg-gray-700" title="Zoom out (-)">−</button>
+                            <button @click="clipFit()" class="flex-1 px-1 rounded bg-gray-800 hover:bg-gray-700 text-[10px]" title="Zoom to the clip (\)">fit</button>
+                        </div>
+                    </div>
+                    <!-- In / playhead / Out, to the frame -->
+                    <div class="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
+                        <template x-for="which in ['start', 'end']" :key="'cio' + which">
+                            <div class="flex items-center gap-1" :class="which === 'end' ? 'order-3' : 'order-1'">
+                                <span class="w-7 font-semibold" :class="which === 'start' ? 'text-yellow-300' : 'text-yellow-300'" x-text="which === 'start' ? 'In' : 'Out'"></span>
+                                <button @click="clipNudge(which, -Math.round(clipRate()))" class="px-1.5 py-0.5 rounded bg-gray-700 hover:bg-gray-600" title="1 second earlier">«</button>
+                                <button @click="clipNudge(which, -1)" class="px-1.5 py-0.5 rounded bg-gray-700 hover:bg-gray-600" title="1 frame earlier">‹</button>
+                                <input type="text" :value="clipTC(which === 'start' ? clipMk.start : clipMk.end)" @change="clipTyped(which, $event.target.value)"
+                                       @keydown.enter.prevent="$event.target.blur()" @focus="$event.target.select()"
+                                       class="w-24 text-center font-mono bg-gray-900 border border-gray-700 rounded px-1 py-0.5 select-text" title="Type a time (m:ss.mmm or seconds)">
+                                <button @click="clipNudge(which, 1)" class="px-1.5 py-0.5 rounded bg-gray-700 hover:bg-gray-600" title="1 frame later">›</button>
+                                <button @click="clipNudge(which, Math.round(clipRate()))" class="px-1.5 py-0.5 rounded bg-gray-700 hover:bg-gray-600" title="1 second later">»</button>
+                                <button @click="which === 'start' ? clipSetIn() : clipSetOut()" class="px-1.5 py-0.5 rounded bg-blue-800 hover:bg-blue-700 text-white"
+                                        :title="which === 'start' ? 'Start at the frame on screen (I)' : 'End with the frame on screen (O)'" x-text="which === 'start' ? 'Set (I)' : 'Set (O)'"></button>
+                                <button @click="clipGo(which)" class="px-1.5 py-0.5 rounded bg-gray-700 hover:bg-gray-600"
+                                        :title="which === 'start' ? 'Show the first frame (Shift+I or Home)' : 'Show the last frame (Shift+O or End)'">Go</button>
+                            </div>
+                        </template>
+                        <div class="order-2 flex items-center gap-1 text-gray-400">
+                            <button @click="clipStepFrames(-1)" class="px-1.5 py-0.5 rounded bg-gray-800 hover:bg-gray-700" title="Back a frame (←)">⏴</button>
+                            <span class="font-mono text-red-300" title="The playhead" x-text="clipTC(clipMk.now)"></span>
+                            <button @click="clipStepFrames(1)" class="px-1.5 py-0.5 rounded bg-gray-800 hover:bg-gray-700" title="Forward a frame (→)">⏵</button>
+                        </div>
+                    </div>
+                    <p class="text-[11px] text-gray-500 leading-snug">
+                        <b class="text-gray-400">←/→</b> a frame (Shift: 1 s, Ctrl: 10 s) · <b class="text-gray-400">I / O</b> set In / Out at the frame on screen ·
+                        <b class="text-gray-400">Shift+I / O</b> go there · <b class="text-gray-400">Space</b> play · <b class="text-gray-400">L</b> loop the clip ·
+                        <b class="text-gray-400">wheel / + −</b> zoom, Shift+wheel scrolls · <b class="text-gray-400">\</b> fit · handles snap to markers (Alt: don't)
+                    </p>
+                </div>
+                <!-- output settings -->
+                <div class="xl:w-80 flex-shrink-0 space-y-2 xl:border-l xl:border-gray-800 xl:pl-3">
+                    <div class="flex flex-wrap items-center gap-1">
+                        <template x-for="f in [['webm', 'WebM'], ['mp4', 'MP4'], ['gif', 'GIF']]" :key="f[0]">
+                            <button @click="clipSetFormat(f[0])" class="px-3 py-1 rounded" :class="clipMk.format === f[0] ? 'bg-blue-600 text-white' : 'bg-gray-700 text-gray-300 hover:bg-gray-600'" x-text="f[1]"></button>
+                        </template>
+                        <span class="text-[11px] text-gray-500 ml-1" x-text="{ webm: 'small & sharp, like RedGIFs', mp4: 'plays everywhere', gif: 'no sound, big files - keep it short' }[clipMk.format]"></span>
+                    </div>
+                    <div class="grid grid-cols-2 gap-2 text-xs">
+                        <label class="flex flex-col gap-1"><span class="text-gray-400">Size (short side)</span>
+                            <select x-model.number="clipMk.size" class="bg-gray-900 border border-gray-700 rounded px-1 py-1">
+                                <template x-for="s in [240, 360, 480, 720, 1080, 0]" :key="s"><option :value="s" :selected="clipMk.size === s" x-text="s ? s + 'p' : 'Original'"></option></template>
+                            </select></label>
+                        <label class="flex flex-col gap-1"><span class="text-gray-400">Frame rate</span>
+                            <select x-model.number="clipMk.fps" class="bg-gray-900 border border-gray-700 rounded px-1 py-1">
+                                <template x-for="f in (clipMk.format === 'gif' ? [10, 15, 20, 24] : [0, 24, 30])" :key="f"><option :value="f" :selected="clipMk.fps === f" x-text="f ? f + ' fps' : 'Original'"></option></template>
+                            </select></label>
+                        <label class="flex flex-col gap-1"><span class="text-gray-400">Shape</span>
+                            <select x-model="clipMk.shape" class="bg-gray-900 border border-gray-700 rounded px-1 py-1">
+                                <option value="original">Original</option><option value="square">Square 1:1</option><option value="vertical">Vertical 9:16</option>
+                            </select></label>
+                        <label class="flex flex-col gap-1"><span class="text-gray-400">Quality</span>
+                            <select x-model="clipMk.quality" class="bg-gray-900 border border-gray-700 rounded px-1 py-1">
+                                <option value="standard">Standard</option><option value="high">High (bigger)</option>
+                            </select></label>
+                    </div>
+                    <div x-show="clipMk.shape !== 'original'" class="space-y-1">
+                        <div class="relative w-full max-w-[16rem] bg-gray-900 rounded overflow-hidden" :style="`aspect-ratio: ${clipMk.w || 16} / ${clipMk.h || 9}`">
+                            <img x-show="clipMk.thumb" :src="clipMk.thumb" class="absolute inset-0 w-full h-full object-cover opacity-60">
+                            <div class="absolute border-2 border-white"
+                                 :style="(() => { const W = clipMk.w || 16, H = clipMk.h || 9, a = clipMk.shape === 'square' ? 1 : 9 / 16;
+                                                  let w = 1, h = 1; if (W / H > a) w = a * H / W; else h = W / (a * H);
+                                                  return { left: ((1 - w) * clipMk.cx * 100) + '%', top: ((1 - h) * clipMk.cy * 100) + '%', width: (w * 100) + '%', height: (h * 100) + '%' }; })()"></div>
+                        </div>
+                        <label class="flex items-center gap-2 text-xs text-gray-400">Position
+                            <input type="range" min="0" max="1" step="0.01" x-model.number="clipMk.cx" x-show="(clipMk.w / (clipMk.h || 1)) > (clipMk.shape === 'square' ? 1 : 9 / 16)" class="flex-1">
+                            <input type="range" min="0" max="1" step="0.01" x-model.number="clipMk.cy" x-show="(clipMk.w / (clipMk.h || 1)) <= (clipMk.shape === 'square' ? 1 : 9 / 16)" class="flex-1">
+                        </label>
+                    </div>
+                    <label x-show="clipMk.format !== 'gif'" class="flex items-center gap-2 cursor-pointer text-xs"><input type="checkbox" class="rounded" x-model="clipMk.audio"> Sound</label>
+                    <p x-show="clipWarn()" class="text-xs text-yellow-400" x-text="clipWarn()"></p>
+                    <p x-show="clipMk.error" class="text-xs text-red-400" x-text="clipMk.error"></p>
+                    <div class="flex justify-end gap-2">
+                        <button @click="clipClose()" class="px-3 py-1.5 rounded bg-gray-700 hover:bg-gray-600" title="Esc">Cancel</button>
+                        <button @click="clipMake()" :disabled="!!(clipMk.busy || clipLen() <= 0 || clipLen() > 60)"
+                                class="px-3 py-1.5 rounded bg-blue-600 hover:bg-blue-700 text-white disabled:opacity-40" x-text="clipMk.busy ? 'Queuing…' : 'Make clip'"></button>
+                    </div>
+                    <p class="text-[11px] text-gray-500">Made in the background and kept in lustr - open them from 🎞 Clips in the sidebar.</p>
+                </div>
+            </div>
+        </div>
         <!-- scrubber strip: drag to scrub, click a frame to jump -->
-        <div x-show="npStripOn()" class="flex items-stretch h-[114px] bg-gray-950 border-t border-gray-800 select-none"
+        <div x-show="npStripOn() && !clipMk.open" class="flex items-stretch h-[114px] bg-gray-950 border-t border-gray-800 select-none"
              @resize.window="np.tall = window.innerHeight >= 600; npStripFollow(true)">
             <button @click="npStripPage(-1)" class="w-8 flex-shrink-0 text-gray-400 hover:text-white hover:bg-gray-800" title="Back one strip">◀</button>
             <div id="npStripView" class="flex-1"></div>

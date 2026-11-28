@@ -63,9 +63,19 @@ _probes = {}             # (path, size, mtime) -> info
 # ---------------------------------------------------------------------------
 # probing
 # ---------------------------------------------------------------------------
+def frame_rate(r):
+    """ffprobe's "30000/1001" -> 29.97; 0.0 for "0/0", nothing or nonsense."""
+    try:
+        n, _, d = str(r or '').partition('/')
+        v = float(n) / float(d or 1)
+        return round(v, 3) if 0 < v <= 1000 else 0.0
+    except (ValueError, ZeroDivisionError):
+        return 0.0
+
+
 def probe(path):
     """-> {duration, width, height, codec, audio, audio_channels, audio_codec, bit_rate (kbps, 0 = unknown),
-    rotation} (cached per file version)."""
+    rotation, fps (frames a second, 0 = unknown)} (cached per file version)."""
     try:
         st = os.stat(path)
         key = (path, st.st_size, int(st.st_mtime))
@@ -74,7 +84,7 @@ def probe(path):
     if key in _probes:
         return _probes[key]
     info = {'duration': 0.0, 'width': 0, 'height': 0, 'codec': '', 'audio': False, 'audio_channels': 0,
-            'audio_codec': '', 'bit_rate': 0, 'rotation': 0}
+            'audio_codec': '', 'bit_rate': 0, 'rotation': 0, 'fps': 0.0}
     try:
         out = subprocess.run(['ffprobe', '-v', 'quiet', '-print_format', 'json', '-show_format', '-show_streams', path],
                              capture_output=True, timeout=30, env=ENV).stdout
@@ -96,6 +106,7 @@ def probe(path):
                         rot = int(sd['rotation'])
                 rot = rot or int((s.get('tags') or {}).get('rotate') or 0)
                 info['rotation'] = rot
+                info['fps'] = frame_rate(s.get('avg_frame_rate')) or frame_rate(s.get('r_frame_rate'))
                 if abs(rot) in (90, 270):                     # shown sideways: swap
                     info['width'], info['height'] = info['height'], info['width']
                 if not info['duration']:

@@ -92,7 +92,7 @@ When you play from a playlist, **◀ Prev** and **Next ▶** (or **P** / **N**) 
 - **Edit**: the video's metadata, without leaving the player. The video pauses.
 - **Thumbnail**: make the current frame the video's picture (same as **T**).
 - **CC**: captions. If a video has none, the button offers to make them on the server.
-- **✂ Clip**: save a short clip, starting with the next 10 seconds; you can adjust the start and end before saving. With an A-B loop set (**L**), it starts from the loop. Clips appear under **🎞 Clips** when they're ready; see [Clips](clips.md).
+- **✂ Clip**: opens the clip editor under the video, starting with the next 10 seconds (or your A-B loop, if you set one with **L**). Drag the In / Out handles on its timeline, or step frame by frame with **←** / **→** and set them with **I** / **O**. Clips appear under **🎞 Clips** when they're ready; see [Clips](clips.md).
 - **Classic player**: switch to lustr's original, simpler player. To use it every time, choose **Classic** under **Settings → Player → Which player**.
 
 ## Lock screen privacy
