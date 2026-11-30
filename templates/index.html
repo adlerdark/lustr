@@ -148,6 +148,7 @@
         /* scrubber strip under the new player */
         #npStripView { position: relative; overflow: hidden; cursor: grab; user-select: none; touch-action: none; }
         #npStripView.dragging { cursor: grabbing; }
+        .scrollbar-none { scrollbar-width: none; } .scrollbar-none::-webkit-scrollbar { display: none; }
         #npStripView .np-track { position: absolute; top: 0; bottom: 0; left: 0; will-change: transform; }
         #npStripView .np-track.smooth { transition: transform .5s linear; }
         #npStripView .np-tile { position: absolute; bottom: 0; background-repeat: no-repeat; border-right: 1px solid #000; }
@@ -899,6 +900,8 @@
                 lengthSliderMax: 40,
                 favoritesOnly: false,
                 mobileSidebar: false,
+                mobileHdrMore: false,          // phones: the header's other buttons, in a panel under ⋯
+                sbOpen: { libs: false, more: false },   // phones: the sidebar's Libraries and Length / Resolution / Rating, folded
                 
                 // Playlists
                 currentView: 'library', // 'library' or 'playlists'
@@ -3530,6 +3533,7 @@
                     this.applyDefaultLengthFilter();
 
                     this.mobileSidebar = false;
+                    this.sbOpen.libs = false;
                     this.coll.view = null;
                     const tab = this.libTabFor(item.name, this.libraryTabs[item.name] || prefs.tab);
                     // The Library tab (and Home) load now; fetchVideos then gets the sidebar's filter counts.
@@ -5192,6 +5196,19 @@
                 },
 
                 hdr(k) { return !(this.appSettings.headerHidden || []).includes(k); },
+                // phones: how many of Length / Resolution / Rating are set (the folded section's badge)
+                sbMoreCount() {
+                    const len = this.appSettings.lengthSliderMode ? ((this.lengthSliderMin > 0 || this.lengthSliderMax < 40) ? 1 : 0) : this.activeLengthFilters.length;
+                    return len + (this.resFilter ? 1 : 0) + (this.starsFilter ? 1 : 0);
+                },
+                // phones: every sidebar filter that's set (the ☰ button's badge)
+                sbFilterCount() { return Object.keys(this.activeTags).length + Object.keys(this.activeSites).length + this.sbMoreCount(); },
+                // phones: something under ⋯ is on or running (a dot on it)
+                hdrMoreBusy() {
+                    return !!(this.favoritesOnly || this.quickFilterCount() || this.sceneFilter || this.displayFilter.length < this.displayTypes.length
+                              || this.scanning || this.folderAdding || this.extSceneBulk.status?.running || this.chapterJob?.running
+                              || this.advancedSearchActive || this.upd.newer || this.selectionCount > 0);
+                },
                 toggleHeaderItem(k) {
                     const hidden = new Set(this.appSettings.headerHidden || []);
                     if (hidden.has(k)) hidden.delete(k); else hidden.add(k);
@@ -16013,10 +16030,10 @@ No metadata is changed.`)) return;
     <div x-show="isLoggedIn" x-cloak class="flex h-screen w-full overflow-hidden">
         <div x-show="mobileSidebar" x-transition.opacity class="fixed inset-0 z-40 bg-black/50 md:hidden" @click="mobileSidebar = false"></div>
 
-        <aside class="fixed inset-y-0 left-0 z-50 w-64 bg-gray-800 border-r border-gray-700 flex flex-col transition-transform transform md:relative md:translate-x-0 shrink-0" 
+        <aside class="fixed inset-y-0 left-0 z-50 w-[70vw] max-w-[19rem] md:w-64 md:max-w-none bg-gray-800 border-r border-gray-700 flex flex-col transition-transform transform md:relative md:translate-x-0 shrink-0" 
                :class="mobileSidebar ? 'translate-x-0' : '-translate-x-full'"
                @contextmenu.prevent.stop> <!-- Prevent context menu on sidebar container -->
-            <div class="p-4 border-b border-gray-700 flex justify-between items-center shrink-0 bg-gray-800 z-20">
+            <div class="px-4 py-1 md:p-4 border-b border-gray-700 flex justify-between items-center shrink-0 bg-gray-800 z-20">
                 <h1 class="lustr-logo" style="font-family: 'Tangerine', cursive; font-size: 2.25rem; font-weight: 700; line-height: 1;">lustr</h1>
                 <button @click="mobileSidebar = false" class="md:hidden text-gray-400 hover:text-white text-2xl font-bold">&times;</button>
             </div>
@@ -16024,11 +16041,17 @@ No metadata is changed.`)) return;
             <!-- Split Sidebar: Libraries on top, Tags on bottom -->
             <div class="flex-1 flex flex-col min-h-0">
                 <!-- Libraries Section -->
-                <div class="flex-shrink-0 max-h-[50%] flex flex-col border-b border-gray-700 min-h-[150px]">
+                <div class="flex-shrink-0 max-h-[50%] flex flex-col border-b border-gray-700 md:min-h-[150px]" :class="sbOpen.libs ? 'min-h-[150px]' : ''">
                     <div class="sticky top-0 z-10 bg-gray-800 border-b border-gray-700 p-2 shadow-sm shrink-0">
-                        <h3 class="text-xs font-bold text-gray-500 uppercase px-2">Libraries</h3>
+                        <h3 class="hidden md:block text-xs font-bold text-gray-500 uppercase px-2">Libraries</h3>
+                        <!-- phones: folded to the one you're in; tap to pick another -->
+                        <button @click="sbOpen.libs = !sbOpen.libs" class="md:hidden w-full flex items-center gap-2 px-2 py-1 text-left">
+                            <span class="text-xs font-bold text-gray-500 uppercase">Library</span>
+                            <span class="flex-1 truncate text-sm text-gray-100" x-text="currentView === 'playlists' ? 'Playlists' : currentLibrary"></span>
+                            <span class="text-gray-400 text-xs" x-text="sbOpen.libs ? '▲' : '▼'"></span>
+                        </button>
                     </div>
-                    <div class="flex-1 overflow-y-auto scroller p-2">
+                    <div class="flex-1 overflow-y-auto scroller p-2" :class="sbOpen.libs ? '' : 'hidden md:block'">
                         <!-- Debug: Show if libraries are loading -->
                         <div x-show="loading && Object.keys(allLibraries).length === 0" class="text-gray-500 text-xs p-2">
                             Loading libraries...
@@ -16091,8 +16114,16 @@ No metadata is changed.`)) return;
                     <!-- Tools Tab -->
 
 
+                <!-- phones: Length / Resolution / Rating folded under one line, with how many are set -->
+                <button x-show="currentLibrary !== 'Home' || currentView === 'playlists'" @click="sbOpen.more = !sbOpen.more"
+                        class="md:hidden shrink-0 flex items-center gap-2 px-4 py-2 border-b border-gray-700 text-left">
+                    <span class="text-xs font-bold uppercase text-gray-500">Length · Resolution · Rating</span>
+                    <span x-show="sbMoreCount()" class="px-1.5 rounded-full bg-blue-600 text-white text-[10px]" x-text="sbMoreCount()"></span>
+                    <span class="ml-auto text-gray-400 text-xs" x-text="sbOpen.more ? '▲' : '▼'"></span>
+                </button>
                 <!-- Length Filter Section -->
-                <div x-show="currentLibrary !== 'Home' || currentView === 'playlists'" class="px-3 py-3 border-b border-gray-700 bg-gray-800 shrink-0">
+                <div x-show="currentLibrary !== 'Home' || currentView === 'playlists'" class="px-3 py-3 border-b border-gray-700 bg-gray-800 shrink-0"
+                     :class="sbOpen.more ? '' : 'hidden md:block'">
                     <div class="text-xs font-bold uppercase text-gray-500 mb-2">Length</div>
                     
                     <!-- Button Mode -->
@@ -16184,7 +16215,8 @@ No metadata is changed.`)) return;
                 </div>
 
                 <!-- Resolution Filter Section -->
-                <div x-show="currentView === 'library' && currentLibrary !== 'Home' && (libraryTab === 'library' || collFiltering())" class="px-3 py-3 border-b border-gray-700 bg-gray-800 shrink-0">
+                <div x-show="currentView === 'library' && currentLibrary !== 'Home' && (libraryTab === 'library' || collFiltering())" class="px-3 py-3 border-b border-gray-700 bg-gray-800 shrink-0"
+                     :class="sbOpen.more ? '' : 'hidden md:block'">
                     <div class="text-xs font-bold uppercase text-gray-500 mb-2">Resolution</div>
                     <div class="flex flex-wrap gap-1.5">
                         <template x-for="[k, label] in resFilters" :key="'res-' + k">
@@ -16233,7 +16265,7 @@ No metadata is changed.`)) return;
                             <div class="flex items-center gap-1">
                             <div class="relative flex-1 min-w-0">
                                 <input type="text" x-model="tagSearchQuery" placeholder="Filter tags..."
-                                       class="w-full bg-gray-800 text-white text-xs px-3 py-1.5 pr-8 rounded border border-gray-600 focus:border-blue-500 outline-none"
+                                       class="w-full bg-gray-800 text-white text-base md:text-xs px-3 py-1.5 pr-8 rounded border border-gray-600 focus:border-blue-500 outline-none"
                                        @keydown.escape="tagSearchQuery = ''" @keydown.enter.prevent="includeFirstMatch('tags')">
                                 <button x-show="tagSearchQuery.length > 0" @click="tagSearchQuery = ''"
                                         class="absolute right-2 top-1/2 -translate-y-1/2 text-gray-400 hover:text-white text-lg leading-none">&times;</button>
@@ -16251,7 +16283,7 @@ No metadata is changed.`)) return;
                         <template x-for="[tag, count, sep] in filteredTags" :key="tag">
                             <button @click="sbHoldOrder('tags'); toggleTag(tag)" @contextmenu.prevent.stop="sbHoldOrder('tags'); excludeTag(tag)"
                                     title="Click: include / exclude / clear. Right-click: exclude"
-                                    class="w-full text-left px-3 py-1 rounded text-xs hover:bg-gray-700 truncate flex items-center justify-between"
+                                    class="w-full text-left px-3 py-2 md:py-1 rounded text-sm md:text-xs hover:bg-gray-700 truncate flex items-center justify-between"
                                     :class="[count === 0 && !activeTags[tag] ? 'opacity-40' : '', sep ? 'mt-1 border-t border-gray-700 rounded-none' : '']">
                                 <span :class="activeTags[tag] === 1 ? 'text-green-400 font-bold' : (activeTags[tag] === -1 ? 'text-red-400' : (count === 0 ? 'text-gray-600' : 'text-gray-400'))">
                                     <span :class="activeTags[tag] === -1 ? 'line-through' : ''" x-text="tag"></span> 
@@ -16270,7 +16302,7 @@ No metadata is changed.`)) return;
                             <div class="flex items-center gap-1">
                             <div class="relative flex-1 min-w-0">
                                 <input type="text" x-model="siteSearchQuery" placeholder="Filter sites..."
-                                       class="w-full bg-gray-800 text-white text-xs px-3 py-1.5 pr-8 rounded border border-gray-600 focus:border-blue-500 outline-none"
+                                       class="w-full bg-gray-800 text-white text-base md:text-xs px-3 py-1.5 pr-8 rounded border border-gray-600 focus:border-blue-500 outline-none"
                                        @keydown.escape="siteSearchQuery = ''" @keydown.enter.prevent="includeFirstMatch('sites')">
                                 <button x-show="siteSearchQuery.length > 0" @click="siteSearchQuery = ''"
                                         class="absolute right-2 top-1/2 -translate-y-1/2 text-gray-400 hover:text-white text-lg leading-none">&times;</button>
@@ -16288,7 +16320,7 @@ No metadata is changed.`)) return;
                         <template x-for="[site, count, sep] in filteredSites" :key="site">
                             <button @click="sbHoldOrder('sites'); toggleSite(site)" @contextmenu.prevent.stop="sbHoldOrder('sites'); excludeSite(site)"
                                     title="Click: include / exclude / clear. Right-click: exclude"
-                                    class="w-full text-left px-3 py-1 rounded text-xs hover:bg-gray-700 truncate flex items-center justify-between"
+                                    class="w-full text-left px-3 py-2 md:py-1 rounded text-sm md:text-xs hover:bg-gray-700 truncate flex items-center justify-between"
                                     :class="[count === 0 && !activeSites[site] ? 'opacity-40' : '', sep ? 'mt-1 border-t border-gray-700 rounded-none' : '']">
                                 <span :class="activeSites[site] === 1 ? 'text-green-400 font-bold' : (activeSites[site] === -1 ? 'text-red-400' : (count === 0 ? 'text-gray-600' : 'text-gray-400'))">
                                     <span :class="activeSites[site] === -1 ? 'line-through' : ''" x-text="site"></span> 
@@ -16304,9 +16336,13 @@ No metadata is changed.`)) return;
             </div>
 
             <!-- Footer (Fixed) -->
-            <div class="p-3 border-t border-gray-700 space-y-2 shrink-0 bg-gray-800 z-20">
-                <button @click="openLibraryModal()" class="w-full bg-gray-700 hover:bg-gray-600 py-1 rounded text-xs">Manage Libraries</button>
-                <button @click="clipsOpen()" class="w-full mt-1 bg-gray-700 hover:bg-gray-600 py-1 rounded text-xs" title="GIFs and short videos you made">🎞 Clips</button>
+            <div class="p-2 md:p-3 border-t border-gray-700 space-y-2 shrink-0 bg-gray-800 z-20">
+                <button @click="mobileSidebar = false" class="md:hidden w-full bg-blue-600 hover:bg-blue-500 text-white py-2 rounded text-sm font-semibold"
+                        x-text="currentView === 'library' && currentLibrary !== 'Home' && libraryTab === 'library' ? 'Show ' + (libraryStats.filtered || 0).toLocaleString() + ' videos' : 'Done'"></button>
+                <div class="flex gap-2 md:block md:space-y-2">
+                    <button @click="openLibraryModal()" class="flex-1 md:w-full bg-gray-700 hover:bg-gray-600 py-1 rounded text-xs">Manage Libraries</button>
+                    <button @click="clipsOpen()" class="flex-1 md:w-full bg-gray-700 hover:bg-gray-600 py-1 rounded text-xs" title="GIFs and short videos you made">🎞 Clips</button>
+                </div>
                 <!-- a newer lustr on GitHub: hard to miss, and a link to it (update_check.py) -->
                 <a x-show="upd.newer" x-cloak :href="upd.url" target="_blank" rel="noopener noreferrer"
                    class="group flex items-center gap-3 rounded-lg border border-emerald-500/60 bg-emerald-500/15 hover:bg-emerald-500/25 px-3 py-2 text-left transition-colors shadow-[0_0_12px_rgba(16,185,129,0.25)]"
@@ -16318,7 +16354,7 @@ No metadata is changed.`)) return;
                     </span>
                     <span class="text-emerald-300 text-xs shrink-0">&#8599;</span>
                 </a>
-                <div x-show="upd.loaded && !upd.newer" x-cloak class="text-center text-[11px] text-gray-500" x-text="'lustr v' + upd.current"></div>
+                <div x-show="upd.loaded && !upd.newer" x-cloak class="hidden md:block text-center text-[11px] text-gray-500" x-text="'lustr v' + upd.current"></div>
             </div>
         </aside>
 
@@ -16389,12 +16425,13 @@ No metadata is changed.`)) return;
         </aside>
 
         <div class="flex-1 flex flex-col min-w-0 h-full overflow-hidden">
-            <header class="bg-gray-800 border-b border-gray-700 p-2 flex flex-wrap items-center gap-2 shrink-0 z-30 relative">
-                <button @click="mobileSidebar = true" class="md:hidden p-2 text-gray-400 hover:text-white">
+            <header class="bg-gray-800 border-b border-gray-700 p-2 flex md:flex-wrap items-center gap-2 shrink-0 z-30 relative" @click.outside="mobileHdrMore = false">
+                <button @click="mobileSidebar = true" class="md:hidden relative p-1.5 text-gray-400 hover:text-white" title="Libraries and filters">
                     <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16M4 18h16"></path></svg>
+                    <span x-show="sbFilterCount()" class="absolute -top-0.5 -right-0.5 min-w-[1rem] h-4 px-1 rounded-full bg-blue-600 text-white text-[10px] leading-4 text-center" x-text="sbFilterCount()"></span>
                 </button>
-                <div class="relative flex-1 w-full md:w-auto min-w-[200px] order-last md:order-none mt-2 md:mt-0">
-                    <input type="text" x-model="searchQuery" @keydown.enter="navPush(); page=1; fetchVideos()" class="w-full bg-gray-900 border border-gray-600 rounded px-3 py-1.5 text-sm focus:border-blue-500 outline-none pr-8" placeholder='Search (path:2023, cast:Jane*, site:*tube)...'>
+                <div class="relative flex-1 min-w-0 md:w-auto md:min-w-[200px]">
+                    <input type="text" x-model="searchQuery" @keydown.enter="navPush(); page=1; fetchVideos()" class="w-full bg-gray-900 border border-gray-600 rounded px-3 py-1.5 text-base md:text-sm focus:border-blue-500 outline-none pr-8" placeholder='Search (path:2023, cast:Jane*, site:*tube)...'>
                     <!-- Loading Spinner -->
                     <div x-show="isSearching" class="absolute right-10 top-1/2 -translate-y-1/2">
                         <svg class="animate-spin h-4 w-4 text-blue-500" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
@@ -16404,10 +16441,18 @@ No metadata is changed.`)) return;
                     </div>
                     <button x-show="searchQuery" @click="navPush(); searchQuery = ''; if (previousLibrary && currentLibrary === 'All Videos') { currentLibrary = previousLibrary; previousLibrary = null; } page = 1; fetchVideos();" class="absolute right-2 top-1/2 -translate-y-1/2 text-gray-500 hover:text-red-500 text-xl font-bold leading-none">&times;</button>
                 </div>
+                <!-- phones: the rest of the header, in a panel under ⋯ (desktop: as before - display: contents, so the wrapper draws nothing) -->
+                <button @click="mobileHdrMore = !mobileHdrMore" class="md:hidden relative px-2.5 py-1 rounded text-xl leading-none"
+                        :class="mobileHdrMore ? 'bg-gray-600 text-white' : 'text-gray-300 hover:bg-gray-700'" title="Sort, view, playlists, cast, settings…">⋯
+                    <span x-show="hdrMoreBusy()" class="absolute top-0.5 right-0.5 h-2 w-2 rounded-full bg-emerald-500"></span>
+                </button>
+                <div class="hidden md:contents flex-wrap items-center gap-2 absolute inset-x-0 top-full z-40 bg-gray-800 border-b border-gray-700 p-3 shadow-2xl"
+                     :class="mobileHdrMore ? 'max-md:!flex' : ''"
+                     @click="if ($event.target.closest('button, a') && !$event.target.closest('[data-keep]')) mobileHdrMore = false">
                 <div x-show="showInactivityTimer && sessionTimeoutMinutes > 0" class="text-xs text-gray-400 ml-4 whitespace-nowrap">
                     Logout in <span x-text="inactivityCountdown"></span>
                 </div>
-                <div x-show="hdr('sort')" class="flex items-center gap-1 bg-gray-900 rounded border border-gray-700 px-2 py-1 ml-auto md:ml-0">
+                <div x-show="hdr('sort')" data-keep class="flex items-center gap-1 bg-gray-900 rounded border border-gray-700 px-2 py-1 ml-auto md:ml-0">
                     <select :value="sortField" @change="sortBy($event.target.value)" class="bg-gray-800 text-sm text-white outline-none w-20 md:w-24">
                         <template x-for="[g, cols] in sortGroups()" :key="'sg-' + g">
                             <optgroup :label="g">
@@ -16418,7 +16463,7 @@ No metadata is changed.`)) return;
                     <button @click="toggleSortDir" class="text-gray-400 hover:text-white px-1"><span x-text="sortDesc ? '&#9660;' : '&#9650;'"></span></button>
                 </div>
                 <button x-show="hdr('favorites')" @click="toggleFavoritesOnly" class="p-1.5 rounded" :class="favoritesOnly ? 'bg-red-500/20 text-red-400 border border-red-500/50' : 'text-gray-400 hover:text-white'">&#9829;</button>
-                <div x-show="hdr('select')" class="relative hidden sm:block">
+                <div x-show="hdr('select')" data-keep class="relative hidden sm:block">
                     <button @click="selectAll" class="bg-gray-700 hover:bg-gray-600 px-3 py-1.5 rounded text-sm whitespace-nowrap" x-text="selectionCount > 0 ? 'Deselect (' + selectionCount.toLocaleString() + ')' : 'Select All'"></button>
                     <div x-show="selAllOffer" x-cloak @click.outside="selAllOffer = null" class="absolute right-0 top-full mt-2 z-[60] w-72 bg-gray-800 border border-gray-600 rounded shadow-2xl p-3 text-sm">
                         <p class="text-gray-200" x-text="'Selected the ' + (selAllOffer?.shown || 0).toLocaleString() + ' on this page.'"></p>
@@ -16461,7 +16506,7 @@ No metadata is changed.`)) return;
                         title="Edit Advanced Search">
                     🔍✏️ Edit Search
                 </button>
-                <div x-show="hdr('filters') && currentLibrary !== 'Home' && currentView !== 'playlists'" class="relative" @click.outside="showFilterMenu = false">
+                <div x-show="hdr('filters') && currentLibrary !== 'Home' && currentView !== 'playlists'" data-keep class="relative" @click.outside="showFilterMenu = false">
                     <button @click="showFilterMenu = !showFilterMenu" class="px-2 py-1 rounded text-xs"
                             :class="quickFilterCount() ? 'bg-emerald-700 text-white' : 'bg-gray-700 hover:bg-gray-600 text-gray-200'"
                             title="Show only videos with or without captions, chapters, markers"
@@ -16501,7 +16546,7 @@ No metadata is changed.`)) return;
                         :title="'Checking ' + (chapterJob?.label || 'videos') + ' for chapters - click to stop'"
                         x-text="chapterJob ? `📑 Chapters ${chapterJob.done}/${chapterJob.total}` : ''"></button>
                 <div x-show="hdr('display')" class="relative" @click.outside="showDisplayMenu = false">
-                    <button @click="showDisplayMenu = !showDisplayMenu" class="px-2 py-1 rounded text-xs"
+                    <button @click="showDisplayMenu = !showDisplayMenu" data-keep class="px-2 py-1 rounded text-xs"
                             :class="displayFilter.length < displayTypes.length ? 'bg-purple-700 text-white' : 'bg-gray-700 hover:bg-gray-600 text-gray-200'"
                             title="Which library types and orientations are shown (just for you)" x-text="'👁 ' + displayFilterLabel()"></button>
                     <div x-show="showDisplayMenu" x-cloak class="absolute right-0 mt-1 w-44 bg-gray-800 border border-gray-600 rounded shadow-lg z-50 p-2 text-sm space-y-1">
@@ -16520,7 +16565,7 @@ No metadata is changed.`)) return;
                 </button>
                 <!-- the account menu: Help, Link a TV, Check for Updates, Log Out -->
                 <div class="relative" @click.outside="userMenu.open = false">
-                    <button @click="userMenu.open = !userMenu.open; userMenu.checked = false" class="relative bg-gray-700 hover:bg-gray-600 px-2 py-1.5 rounded text-sm flex items-center"
+                    <button @click="userMenu.open = !userMenu.open; userMenu.checked = false" data-keep class="relative bg-gray-700 hover:bg-gray-600 px-2 py-1.5 rounded text-sm flex items-center"
                             :title="upd.newer ? 'Menu - a new version is available' : 'Menu: help, link a TV, updates, log out'" aria-haspopup="menu" :aria-expanded="userMenu.open">
                         <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16M4 18h16"></path></svg>
                         <span x-show="upd.newer" x-cloak class="absolute -top-1 -right-1 h-2.5 w-2.5 rounded-full bg-emerald-500 ring-2 ring-gray-800"></span>
@@ -16531,7 +16576,7 @@ No metadata is changed.`)) return;
                             <span class="w-5 text-center font-bold">?</span><span class="flex-1">Help</span></button>
                         <button role="menuitem" @click="userMenu.open = false; openSettings('account'); $nextTick(() => document.getElementById('settings-link-tv')?.scrollIntoView({ block: 'center' }))"
                                 class="w-full text-left px-3 py-2 hover:bg-gray-700 flex items-center gap-2"><span class="w-5 text-center">📺</span>Link a TV</button>
-                        <button role="menuitem" @click="userMenuCheck()" :disabled="upd.busy" class="w-full text-left px-3 py-2 hover:bg-gray-700 flex items-center gap-2">
+                        <button role="menuitem" @click="userMenuCheck()" :disabled="upd.busy" data-keep class="w-full text-left px-3 py-2 hover:bg-gray-700 flex items-center gap-2">
                             <span class="w-5 text-center">&#8593;</span><span class="flex-1">Check for Updates</span>
                             <span x-show="upd.newer" class="h-2 w-2 rounded-full bg-emerald-500"></span></button>
                         <div x-show="userMenu.checked || upd.newer" class="px-3 pb-2 -mt-1 pl-10 text-xs">
@@ -16551,6 +16596,7 @@ No metadata is changed.`)) return;
                             <svg class="w-4 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1"></path></svg>
                             Log Out</button>
                     </div>
+                </div>
                 </div>
             </header>
             
@@ -16582,16 +16628,16 @@ No metadata is changed.`)) return;
                 <!-- LIBRARY VIEW -->
                 <div x-show="currentView === 'library'">
                     <!-- tabs for a library / group (roadmap #9); list view: moved along with a sideways scroll, so they stay put -->
-                    <div x-show="!castBioMode" class="sticky top-0 z-20 bg-gray-900 flex flex-wrap items-center gap-1 px-4 pt-3 border-b border-gray-800 text-sm"
+                    <div x-show="!castBioMode" class="sticky top-0 z-20 bg-gray-900 flex md:flex-wrap items-center gap-1 px-2 md:px-4 pt-1 md:pt-3 border-b border-gray-800 text-sm overflow-x-auto md:overflow-visible scrollbar-none"
                          :style="mainScrollX ? `transform:translateX(${mainScrollX}px)` : ''"
                          x-init="new ResizeObserver(() => { tabsH = $el.offsetHeight; jumpMeasure(); }).observe($el)">
                         <template x-for="tb in libTabNames" :key="tb[0]">
                             <button x-show="(tb[0] !== 'images' || imgCount() > 0 || libraryTab === 'images') && (libContent(currentLibrary) === 'both' || (libContent(currentLibrary) === 'images') === (tb[0] === 'images'))"
-                                    @click="if (currentLibrary === 'Home') { homeTab(tb[0]); return; } if (libraryTab !== tb[0]) navPush(); setLibraryTab(tb[0])" class="px-4 py-2 -mb-px border-b-2 font-medium"
+                                    @click="if (currentLibrary === 'Home') { homeTab(tb[0]); return; } if (libraryTab !== tb[0]) navPush(); setLibraryTab(tb[0])" class="px-3 md:px-4 py-2 md:-mb-px border-b-2 font-medium whitespace-nowrap shrink-0"
                                     :class="(currentLibrary === 'Home' ? tb[0] === 'recommended' : libraryTab === tb[0]) ? 'border-blue-500 text-white' : 'border-transparent text-gray-400 hover:text-gray-200'" x-text="tb[1]"></button>
                         </template>
-                        <button x-show="currentLibrary !== 'Home' && libraryTab === 'library'" @click="collSaveSmart()" class="ml-auto mb-1 px-3 py-1 rounded text-xs bg-gray-800 hover:bg-gray-700 text-gray-300"
-                                title="Save the current filters, search and sort as a collection that keeps itself up to date">★ Save as smart collection</button>
+                        <button x-show="currentLibrary !== 'Home' && libraryTab === 'library'" @click="collSaveSmart()" class="ml-auto mb-1 px-3 py-1 rounded text-xs bg-gray-800 hover:bg-gray-700 text-gray-300 whitespace-nowrap shrink-0"
+                                title="Save the current filters, search and sort as a collection that keeps itself up to date">★ Save<span class="hidden md:inline"> as smart collection</span></button>
                     </div>
 
                     <!-- COLLECTIONS TAB -->
@@ -16684,7 +16730,7 @@ No metadata is changed.`)) return;
                                     <button @click="collDelete()" class="px-2 py-1 rounded bg-gray-800 hover:bg-red-800 text-red-300">Delete</button>
                                 </div>
                             </div>
-                            <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4">
+                            <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3 md:gap-4">
                                 <template x-for="video in coll.items" :key="'ci|' + video.path">
                                     <div class="bg-gray-800 rounded-lg flex flex-col border overflow-hidden relative group cursor-pointer select-none"
                                          :class="isSelected(video.path) ? 'selected-card' : 'border-gray-700 hover:border-blue-500'"
@@ -16708,7 +16754,7 @@ No metadata is changed.`)) return;
                                                 </template>
                                             </p>
                                             <div class="flex items-center gap-2 text-xs text-gray-500 mt-auto pt-2 min-h-[1.25rem]">
-                                                <span x-show="parseFloat(video.rating) > 0" class="inline-flex text-base leading-none" :title="video.rating + ' stars'">
+                                                <span x-show="parseFloat(video.rating) > 0" class="inline-flex text-sm md:text-base leading-none" :title="video.rating + ' stars'">
                                                     <template x-for="i in 5" :key="'ccr' + i"><span class="relative inline-block"><span class="text-gray-600">★</span><span
                                                         class="absolute left-0 top-0 overflow-hidden text-yellow-400" :style="'width:' + starFill(video.rating, i) * 100 + '%'">★</span></span></template>
                                                 </span>
@@ -17061,7 +17107,7 @@ No metadata is changed.`)) return;
                                 <h3 class="text-sm font-semibold text-gray-300">Your videos</h3>
                             </div>
                             <div x-show="!mv.items.length && !mv.loading" class="text-gray-500 text-sm mb-4">None of your videos are in this movie (any more).</div>
-                            <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4">
+                            <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3 md:gap-4">
                                 <template x-for="video in mv.items" :key="'mi|' + video.path">
                                     <div class="bg-gray-800 rounded-lg border overflow-hidden relative group cursor-pointer select-none"
                                          :class="isSelected(video.path) ? 'selected-card' : 'border-gray-700 hover:border-blue-500'"
@@ -17420,7 +17466,7 @@ No metadata is changed.`)) return;
                      class="pt-4 text-center">
                     <button @click="loadEarlierVideos()" :disabled="isLoadingMore" class="px-4 py-1.5 rounded bg-gray-800 hover:bg-gray-700 text-gray-300 text-sm disabled:opacity-50">‹ Show earlier videos</button>
                 </div>
-                <div x-show="currentView !== 'playlists' && viewMode === 'grid' && currentLibrary !== 'Home' && libraryTab === 'library' && !castBioMode" class="p-4 grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-6"
+                <div x-show="currentView !== 'playlists' && viewMode === 'grid' && currentLibrary !== 'Home' && libraryTab === 'library' && !castBioMode" class="p-2 md:p-4 grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3 md:gap-6"
                      :class="jumpBarShown() ? 'pr-10' : ''">
                     <template x-for="(video, vidx) in videos" :key="video.path">
                         <div :data-path="video.path" :data-vidx="vidx" class="bg-gray-800 rounded-lg flex flex-col shadow-lg border border-gray-700 overflow-hidden relative group select-none"
@@ -17466,7 +17512,7 @@ No metadata is changed.`)) return;
                                 <div x-show="video.resolution" class="absolute bottom-1 right-1 bg-black/60 text-white text-[10px] px-1 rounded pointer-events-none" x-text="video.resolution"></div>
                             </div>
 
-                            <div class="p-3 flex-1 flex flex-col">
+                            <div class="p-2 md:p-3 flex-1 flex flex-col">
                                 <h3 class="font-bold text-sm truncate" :title="video.title" x-text="video.title || video.filename"></h3>
                                 <p x-show="video.movie" class="text-[11px] text-blue-300/80 truncate hover:underline cursor-pointer" @click.stop="mvOpenFromVideo(video)"
                                    :title="'Open the movie ' + video.movie" x-text="'🎞 ' + movieLabel(video)"></p>
@@ -17482,7 +17528,7 @@ No metadata is changed.`)) return;
                                     </template>
                                 </p>
                                 <div x-show="video.type !== 'folder'" class="flex items-center gap-2 text-xs text-gray-500 mt-auto pt-2 min-h-[1.25rem]">
-                                    <span x-show="parseFloat(video.rating) > 0" class="inline-flex text-base leading-none" :title="video.rating + ' stars'">
+                                    <span x-show="parseFloat(video.rating) > 0" class="inline-flex text-sm md:text-base leading-none" :title="video.rating + ' stars'">
                                         <template x-for="i in 5" :key="'gr' + i"><span class="relative inline-block"><span class="text-gray-600">★</span><span
                                             class="absolute left-0 top-0 overflow-hidden text-yellow-400" :style="'width:' + starFill(video.rating, i) * 100 + '%'">★</span></span></template>
                                     </span>
@@ -17669,7 +17715,7 @@ No metadata is changed.`)) return;
                     
                     <!-- Video Grid -->
                     <div x-show="filteredPlaylistVideos.length > 0"
-                         class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-6">
+                         class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3 md:gap-6">
                         <template x-for="video in filteredPlaylistVideos" :key="video.video_id">
                             <div :data-path="video.path" 
                                  class="bg-gray-800 rounded-lg flex flex-col shadow-lg border border-gray-700 overflow-hidden relative group select-none"
@@ -17741,7 +17787,7 @@ No metadata is changed.`)) return;
                                     
                                     <!-- rating (only when rated) left; type • length right -->
                                     <div class="flex items-center gap-2 text-xs text-gray-500 mt-auto pt-2 min-h-[1.25rem]">
-                                        <span x-show="parseFloat(video.rating) > 0" class="inline-flex text-base leading-none" :title="video.rating + ' stars'">
+                                        <span x-show="parseFloat(video.rating) > 0" class="inline-flex text-sm md:text-base leading-none" :title="video.rating + ' stars'">
                                             <template x-for="i in 5" :key="'cr' + i"><span class="relative inline-block"><span class="text-gray-600">★</span><span
                                                 class="absolute left-0 top-0 overflow-hidden text-yellow-400" :style="'width:' + starFill(video.rating, i) * 100 + '%'">★</span></span></template>
                                         </span>
