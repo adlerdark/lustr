@@ -45,9 +45,13 @@ SCAN_LOCK = threading.Lock()      # a routine scan (automation.py) and a manual 
 def scan_library(req: ScanRequest, model = Depends(get_model)):
     """Scan library for new and removed videos."""
     if req.folder:
+        # one of the library's folders, or a folder inside one (File Cleanup rescans just the folders it touched)
         roots = {os.path.normpath(r) for r in (model.libraries.get(req.library) or [])}
-        if os.path.normpath(req.folder) not in roots:
-            raise HTTPException(400, "That folder isn't one of this library's folders")
+        f = os.path.normpath(req.folder)
+        if f not in roots and not any(f.startswith(r.rstrip(os.sep) + os.sep) for r in roots):
+            raise HTTPException(400, "That folder isn't in this library's folders")
+        if f not in roots and not os.path.isdir(f):
+            raise HTTPException(400, "That folder doesn't exist")
     with SCAN_LOCK:
         return _scan_library(req, model)
 

@@ -137,6 +137,7 @@ hr { border-color: var(--border-default) !important; }
 .bg-gray-800\/80 { background-color: color-mix(in srgb, var(--surface-raised) 80%, transparent) !important; }
 .bg-gray-900 { background-color: var(--surface-base) !important; }
 .bg-gray-900\/40 { background-color: color-mix(in srgb, var(--surface-base) 40%, transparent) !important; }
+.bg-gray-900\/60 { background-color: color-mix(in srgb, var(--surface-base) 60%, transparent) !important; }
 .bg-gray-900\/70 { background-color: color-mix(in srgb, var(--surface-base) 70%, transparent) !important; }
 .bg-gray-900\/90 { background-color: color-mix(in srgb, var(--surface-base) 90%, transparent) !important; }
 .bg-gray-900\/95 { background-color: color-mix(in srgb, var(--surface-base) 95%, transparent) !important; }
@@ -145,6 +146,7 @@ hr { border-color: var(--border-default) !important; }
 .bg-green-600\/20 { background-color: color-mix(in srgb, var(--success-base) 20%, transparent) !important; }
 .bg-green-700 { background-color: var(--success-dark) !important; }
 .bg-green-800 { background-color: var(--success-dark) !important; }
+.bg-green-900\/20 { background-color: color-mix(in srgb, var(--success-subtle) 20%, transparent) !important; }
 .bg-indigo-600 { background-color: var(--cast-base) !important; }
 .bg-orange-600 { background-color: var(--orange-base) !important; }
 .bg-orange-700 { background-color: var(--orange-dark) !important; }
@@ -161,6 +163,7 @@ hr { border-color: var(--border-default) !important; }
 .bg-red-700 { background-color: var(--danger-dark) !important; }
 .bg-red-800 { background-color: var(--danger-dark) !important; }
 .bg-red-900 { background-color: var(--danger-subtle) !important; }
+.bg-red-900\/20 { background-color: color-mix(in srgb, var(--danger-subtle) 20%, transparent) !important; }
 .bg-red-900\/80 { background-color: color-mix(in srgb, var(--danger-subtle) 80%, transparent) !important; }
 .bg-teal-700 { background-color: var(--info-dark) !important; }
 .bg-yellow-300\/5 { background-color: color-mix(in srgb, var(--warning-softer) 5%, transparent) !important; }
@@ -170,6 +173,7 @@ hr { border-color: var(--border-default) !important; }
 .bg-yellow-800 { background-color: var(--warning-dark) !important; }
 .bg-yellow-900 { background-color: var(--warning-subtle) !important; }
 .bg-yellow-900\/20 { background-color: color-mix(in srgb, var(--warning-subtle) 20%, transparent) !important; }
+.bg-yellow-900\/30 { background-color: color-mix(in srgb, var(--warning-subtle) 30%, transparent) !important; }
 .bg-yellow-900\/40 { background-color: color-mix(in srgb, var(--warning-subtle) 40%, transparent) !important; }
 .hover\:bg-blue-500:hover { background-color: var(--primary-light) !important; }
 .hover\:bg-blue-600:hover { background-color: var(--primary-base) !important; }
@@ -218,14 +222,17 @@ hr { border-color: var(--border-default) !important; }
 .border-gray-700\/70 { border-color: color-mix(in srgb, var(--border-default) 70%, transparent) !important; }
 .border-gray-800 { border-color: var(--border-subtle) !important; }
 .border-green-500 { border-color: var(--success-light) !important; }
+.border-green-700\/60 { border-color: color-mix(in srgb, var(--success-dark) 60%, transparent) !important; }
 .border-green-900\/50 { border-color: color-mix(in srgb, var(--success-subtle) 50%, transparent) !important; }
 .border-purple-700\/50 { border-color: color-mix(in srgb, var(--purple-dark) 50%, transparent) !important; }
 .border-purple-800 { border-color: var(--purple-dark) !important; }
 .border-red-500 { border-color: var(--danger-light) !important; }
 .border-red-500\/50 { border-color: color-mix(in srgb, var(--danger-light) 50%, transparent) !important; }
+.border-red-700 { border-color: var(--danger-dark) !important; }
 .border-red-900\/50 { border-color: color-mix(in srgb, var(--danger-subtle) 50%, transparent) !important; }
 .border-yellow-400 { border-color: var(--warning-soft) !important; }
 .border-yellow-700 { border-color: var(--warning-dark) !important; }
+.border-yellow-700\/60 { border-color: color-mix(in srgb, var(--warning-dark) 60%, transparent) !important; }
 .focus\:border-blue-500:focus { border-color: var(--primary-light) !important; }
 .group:hover .group-hover\:border-blue-500 { border-color: var(--primary-light) !important; }
 .hover\:border-blue-400:hover { border-color: var(--primary-soft) !important; }

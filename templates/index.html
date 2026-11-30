@@ -1098,6 +1098,8 @@
                     { id: 'thumbnails', label: 'Thumbnails', group: 'Library', icon: '🖼️' },
                     { id: 'metadata', label: 'Metadata', group: 'Library', icon: '🏷️' },
                     { id: 'playhistory', label: 'Play History', group: 'Library', icon: '🕘' },
+                    { id: 'files', label: 'File Cleanup', group: 'Library', icon: '🗃️', wide: true,
+                      subs: [['merged', 'Merged files'], ['moves', 'Files to move'], ['hostpaths', 'Host paths']] },
                     { id: 'player', label: 'Player', group: 'Playback', icon: '▶' },
                     { id: 'captions', label: 'Captions', group: 'Playback', icon: '💬' },
                     { id: 'vlc', label: 'VLC', group: 'Playback', icon: '🔶' },
@@ -1108,6 +1110,14 @@
                              ['spell', 'Same performer, different spelling'], ['gender', 'Gender check'], ['tags', 'Tag cleanup'], ['corrupt', 'Corrupt files'], ['backups', 'Backups'], ['report', 'Problem report']] },
                     { id: 'importexport', label: 'Import / Export', group: 'Data', icon: '📁' },
                 ],
+                // Settings -> File Cleanup (file_plans.py, host_paths.py): mark duplicates / moves, write host scripts
+                cl: { view: 'merged', maps: [], mapsSaved: '[]', mapsMsg: '', mapsErr: false, dataDir: '', libraries: {},
+                      merged: { items: [], total: 0, markedFiles: 0, q: '', library: '', show: 'all', offset: 0, loading: false, err: '' },
+                      moves: { items: [], sel: [], loading: false, err: '', lib: '', path: '', entries: [], sub: '', browsing: false },
+                      cmp: { path: null, videoId: null, title: '', err: '', src: null, loading: false },
+                      confirm: null, confirming: false, result: null, scripts: [], scriptsHost: '', scan: { running: false, msg: '' } },
+                // context menu: Mark for move (files of merged videos to pick)
+                mfm: { open: false, videos: [], chosen: [], msg: '', busy: false },
                 // Settings -> General -> Play History (library_stats.py: play_log, watch_stats)
                 ph: { tab: 'log', under: false, q: '', from: '', to: '', countedOnly: false, showDeleted: true, loading: false, error: '', seq: 0,
                       minSeconds: 15, colMenu: null, selected: [],
@@ -3137,6 +3147,7 @@
                     else if (this.modals.manageLib) this.modals.manageLib = false;
                     else if (this.modals.fileInfo) this.modals.fileInfo = false;
                     else if (this.modals.playHistory) { if (this.ph.colMenu) this.ph.colMenu = null; else this.phClose(); }
+                    else if (this.modals.settings && this.cl.cmp.path) this.clStop();    // File Cleanup: the compare player first
                     else if (this.modals.settings) this.closeSettings();
                     else if (this.activeVideo) this.closeVideo(); // Replaced activeVideo = null
                     else if (this.imgTabActive() && this.img.folder) this.imgBack();     // an album -> the albums
@@ -9377,7 +9388,8 @@ No metadata is changed.`)) return;
                     this.tvLoadSessions();
                     if (this.settingsLayout !== 'page') {                       // the popup: the tab that holds that page
                         if (page) this.settingsTab = { thumbnails: 'thumbnails', player: 'player', captions: 'player', vlc: 'vlc', extdb: 'extdb',
-                                                       maintenance: 'tools', importexport: 'tools', appearance: 'appearance' }[page] || 'general';
+                                                       maintenance: 'tools', importexport: 'tools', appearance: 'appearance', files: 'files' }[page] || 'general';
+                        if (page === 'files') this.clOpen();
                         return;
                     }
                     this.settingsGo(this.settingsPage);
@@ -9442,6 +9454,7 @@ No metadata is changed.`)) return;
                     if (id === 'player' || id === 'captions') this.npSettingsLoad();
                     else if (id === 'account') this.tvLoadSessions();
                     else if (id === 'importexport') this.toolsActiveTab = 'import-export';
+                    else if (id === 'files') this.clOpen(sub);
                     else if (id === 'maintenance') {
                         this.toolsActiveTab = 'cleanup';
                         this.maintLoad();
@@ -9461,6 +9474,7 @@ No metadata is changed.`)) return;
 
                 settingsSubOn(p, k) {
                     if (p.id === 'libraries') return this.libraryManagementTab === k;
+                    if (p.id === 'files') return this.cl.view === k;
                     return p.id === 'extdb' ? this.extCfg.tab === k : this.maint.view === k;
                 },
                 settingsInfo() { return this.settingsPages.find(p => p.id === this.settingsPage) || this.settingsPages[0]; },
@@ -9478,6 +9492,280 @@ No metadata is changed.`)) return;
                     const el = this.$refs.settingsPanel;                      // a moved popup goes back to the middle
                     if (el) Object.assign(el.style, { position: '', left: '', top: '', margin: '', width: '' });
                     if (v === 'page') this.settingsGo('appearance'); else this.settingsTab = 'appearance';
+                },
+
+                // ===== Settings -> File Cleanup (file_plans.py, host_paths.py) =====
+                // Merged files: compare a video's files, pick the primary, mark duplicates. Files to move: where they go.
+                // Host paths: the server's own path for each container folder. Scripts run on the host; a rescan finishes the job.
+                clApi(url, body) {
+                    const opt = body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
+                    return fetch(url, opt).then(r => r.json()).catch(e => ({ success: false, error: e.message }));
+                },
+                async clOpen(sub) {
+                    if (sub && sub !== this.cl.view) { this.cl.confirm = null; this.cl.result = null; }
+                    if (sub) this.cl.view = sub;
+                    if (this.cl.view !== 'merged') this.clStop();
+                    await this.clLoadHostPaths();
+                    if (this.cl.view === 'merged') this.clLoadMerged();
+                    else if (this.cl.view === 'moves') this.clLoadMoves();
+                    this.clLoadScripts();
+                },
+                clGo(sub) { if (this.settingsLayout === 'page') this.settingsGo('files', sub); else this.clOpen(sub); },
+                clBytes(n) {
+                    if (n === null || n === undefined || n === '') return '';
+                    let v = Number(n), u = 0;
+                    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+                    while (v >= 1024 && u < units.length - 1) { v /= 1024; u++; }
+                    return (u ? v.toFixed(2) : v) + ' ' + units[u];
+                },
+                clLibNames() { return Object.keys(this.cl.libraries || {}); },
+
+                // --- host paths ---
+                async clLoadHostPaths() {
+                    const d = await this.clApi('/api/plans/host-paths');
+                    if (!d.success) return;
+                    this.cl.dataDir = d.data_dir;
+                    this.cl.libraries = d.libraries || {};
+                    const rows = d.mappings.map(m => ({ container: m.container, host: m.host, hint: '' }));
+                    for (const m of d.detected || []) {
+                        const r = rows.find(x => x.container === m.container);
+                        if (r) r.hint = m.hint; else rows.push({ container: m.container, host: '', hint: m.hint });
+                    }
+                    this.cl.maps = rows;
+                    this.cl.mapsSaved = JSON.stringify(d.mappings);
+                },
+                clMapsOut() { return this.cl.maps.filter(m => m.container.trim() && m.host.trim()).map(m => ({ container: m.container.trim(), host: m.host.trim() })); },
+                clMapsDirty() { return JSON.stringify(this.clMapsOut()) !== this.cl.mapsSaved; },
+                clMapsMissing() { return !this.clMapsOut().length; },
+                async clSaveHostPaths() {
+                    const d = await this.clApi('/api/plans/host-paths', { mappings: this.clMapsOut() });
+                    this.cl.mapsErr = !d.success;
+                    this.cl.mapsMsg = d.success ? 'Saved.' : d.error;
+                    if (d.success) await this.clLoadHostPaths();
+                },
+
+                // --- merged files ---
+                async clLoadMerged(keep = false) {
+                    const M = this.cl.merged;
+                    if (!keep) M.offset = 0;
+                    M.loading = true; M.err = '';
+                    const q = new URLSearchParams({ show: M.show, q: M.q, library: M.library, offset: M.offset, limit: 100 });
+                    const d = await this.clApi('/api/plans/merged?' + q);
+                    M.loading = false;
+                    if (!d.success) { M.err = d.error; return; }
+                    M.items = d.items; M.total = d.total; M.markedFiles = d.marked_files;
+                },
+                clPage(step) { const M = this.cl.merged; M.offset = Math.max(0, M.offset + step * 100); this.clLoadMerged(true); },
+                async clMark(v, f, mark) {          // mark: 'delete' | 'move' | null (unmarked)
+                    const url = mark === 'delete' ? '/api/plans/mark-delete' : mark === 'move' ? '/api/plans/mark-move' : '/api/plans/unmark';
+                    const d = await this.clApi(url, { paths: [f.path] });
+                    if (!d.success) { alert(d.error); return; }
+                    const was = f.mark;
+                    f.mark = mark;
+                    v.marked = v.files.filter(x => x.mark === 'delete').length;
+                    this.cl.merged.markedFiles += (mark === 'delete') - (was === 'delete');
+                    this.cl.result = null;
+                },
+                async clPrimary(v, f) {
+                    const d = await this.clApi('/api/plans/primary', { video_id: v.video_id, path: f.path });
+                    if (!d.success) { alert(d.error); return; }
+                    if (f.mark === 'delete') { f.mark = null; this.cl.merged.markedFiles--; }
+                    v.files.forEach(x => { x.is_preferred = x.path === f.path ? 1 : 0; });
+                    v.marked = v.files.filter(x => x.mark === 'delete').length;
+                },
+                // the compare player: the same spot in another file is one click away
+                async clPlay(v, f) {
+                    const C = this.cl.cmp, el = this.$refs.clVideo;
+                    const t = el && C.path && C.videoId === v.video_id ? el.currentTime : 0;
+                    const playing = !!(el && C.path && !el.paused);
+                    Object.assign(C, { path: f.path, videoId: v.video_id, title: v.title, err: '', loading: true,
+                                       label: [f.resolution, f.codec, this.clBytes(f.bytes) || f.file_size].filter(Boolean).join(' · ') });
+                    const d = await this.clApi('/api/player/streams?path=' + encodeURIComponent(f.path));
+                    C.loading = false;
+                    if (C.path !== f.path) return;                                // clicked another meanwhile
+                    if (!d.success) { C.err = d.error || 'Could not open the file'; return; }
+                    C.sources = d.sources;
+                    const s = d.sources.find(x => x.kind === 'direct' && x.likely) || d.sources.find(x => x.kind === 'hls') || d.sources[0];
+                    this.clLoadSource(s, t, playing || !t);
+                    this.clAlign(v.video_id);
+                },
+                // scroll the list so the playing video's block sits right below the (sticky) player
+                clAlign(id) {
+                    this.$nextTick(() => requestAnimationFrame(() => {
+                        const p = this.$refs.clPlayer, b = document.getElementById('cl-v-' + id);
+                        if (!p || !b || !p.offsetHeight) return;
+                        let sc = b.parentElement;
+                        while (sc && sc !== document.body && !(/(auto|scroll)/.test(getComputedStyle(sc).overflowY) && sc.scrollHeight > sc.clientHeight)) sc = sc.parentElement;
+                        const box = sc && sc !== document.body ? sc : null;
+                        for (let i = 0; i < 3; i++) {                         // the player only sticks once scrolled to the top: settle in a few passes
+                            const d = b.getBoundingClientRect().top - p.getBoundingClientRect().bottom - 8;
+                            if (Math.abs(d) < 2) break;
+                            const before = box ? box.scrollTop : window.scrollY;
+                            box ? (box.scrollTop += d) : window.scrollBy(0, d);
+                            if ((box ? box.scrollTop : window.scrollY) === before) break;   // hit the end of the list
+                        }
+                    }));
+                },
+                clLoadSource(s, t, play) {
+                    const el = this.$refs.clVideo;
+                    if (!el || !s) return;
+                    if (this._clHls) { this._clHls.destroy(); this._clHls = null; }
+                    this.cl.cmp.src = s;
+                    el.addEventListener('loadedmetadata', () => {
+                        if (t) el.currentTime = Math.min(t, (el.duration || t) - 1);
+                        if (play) el.play().catch(() => {});
+                        if (this.cl.cmp.videoId) this.clAlign(this.cl.cmp.videoId);   // the player's height settles once the video's size is known
+                    }, { once: true });
+                    if (s.kind === 'hls' && window.Hls && Hls.isSupported()) {
+                        this._clHls = new Hls();
+                        this._clHls.loadSource(s.src);
+                        this._clHls.attachMedia(el);
+                    } else el.src = s.src;
+                },
+                clStop() {
+                    const el = this.$refs.clVideo;
+                    if (this._clHls) { this._clHls.destroy(); this._clHls = null; }
+                    if (el) { el.pause(); el.removeAttribute('src'); el.load(); }
+                    if (this.cl.cmp.path) this.cl.cmp.path = null;
+                },
+                clFull() {
+                    const C = this.cl.cmp, el = this.$refs.clVideo;
+                    const t = el ? el.currentTime : 0;
+                    const path = C.path, title = C.title;
+                    this.clStop();
+                    this.openPlayer({ path, title, filename: path.split('/').pop() }, t || null);
+                },
+
+                // --- files to move ---
+                async clLoadMoves() {
+                    const M = this.cl.moves;
+                    M.loading = true; M.err = '';
+                    const d = await this.clApi('/api/plans/moves');
+                    M.loading = false;
+                    if (!d.success) { M.err = d.error; return; }
+                    M.items = d.items;
+                    M.sel = M.sel.filter(p => d.items.some(i => i.path === p));
+                    if (!M.lib || !this.cl.libraries[M.lib]) M.lib = this.clLibNames()[0] || '';
+                    if (!M.path) this.clBrowse(null);
+                },
+                clMoveSelAll(on) { this.cl.moves.sel = on ? this.cl.moves.items.map(i => i.path) : []; },
+                clMoveSelToggle(p) { const S = this.cl.moves.sel, i = S.indexOf(p); if (i < 0) S.push(p); else S.splice(i, 1); },
+                // the target folder: one of the library's folders, then down into its sub-folders (never above them)
+                async clBrowse(path) {
+                    const M = this.cl.moves;
+                    const roots = this.cl.libraries[M.lib] || [];
+                    M.sub = '';
+                    if (!path) { M.path = ''; M.entries = roots.map(r => ({ name: r, path: r })); return; }
+                    M.browsing = true;
+                    const d = await fetch('/api/browse?path=' + encodeURIComponent(path)).then(r => r.json()).catch(() => null);
+                    M.browsing = false;
+                    M.path = path;
+                    M.entries = d && d.entries ? d.entries.filter(e => e.name !== '..') : [];
+                },
+                clUp() {
+                    const M = this.cl.moves, roots = this.cl.libraries[M.lib] || [];
+                    if (!M.path || roots.includes(M.path)) return this.clBrowse(roots.length === 1 ? roots[0] : null);
+                    this.clBrowse(M.path.replace(/\/[^/]+$/, ''));
+                },
+                clTargetFolder() {
+                    const M = this.cl.moves, sub = (M.sub || '').trim().replace(/^\/+|\/+$/g, '');
+                    if (!M.path) return '';
+                    return sub ? M.path + '/' + sub : M.path;
+                },
+                async clSetTarget() {
+                    const M = this.cl.moves, folder = this.clTargetFolder();
+                    if (!folder || !M.sel.length) return;
+                    if ((M.sub || '').includes('..')) { alert('A folder name can\'t contain ..'); return; }
+                    const d = await this.clApi('/api/plans/target', { paths: M.sel, folder });
+                    if (!d.success) { alert(d.error); return; }
+                    this.cl.result = null;
+                    this.clLoadMoves();
+                },
+                async clUnmarkMoves(paths) {
+                    if (!paths.length) return;
+                    await this.clApi('/api/plans/unmark', { paths, action: 'move' });
+                    this.clLoadMoves();
+                },
+                clStatus(s) {
+                    return { ready: ['Ready', 'text-green-400'], no_target: ['Pick a folder', 'text-yellow-400'],
+                             same_folder: ['Already in that folder', 'text-yellow-400'], target_exists: ['A file with that name is there', 'text-red-400'],
+                             missing: ['Not found', 'text-red-400'], moved: ['Moved - rescan to finish', 'text-blue-300'],
+                             gone: ['No longer in the library', 'text-gray-400'] }[s] || [s, 'text-gray-400'];
+                },
+
+                // --- scripts and rescans (both lists) ---
+                async clPreview(action) {
+                    this.cl.result = null;
+                    const d = await this.clApi('/api/plans/preview?action=' + action);
+                    if (!d.success) { alert(d.error); return; }
+                    this.cl.confirm = d;
+                    this.$nextTick(() => this.$refs.clConfirm && this.$refs.clConfirm.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+                },
+                async clWriteScript() {
+                    const C = this.cl.confirm;
+                    if (!C) return;
+                    this.cl.confirming = true;
+                    const d = await this.clApi('/api/plans/script', { paths: [], action: C.action });
+                    this.cl.confirming = false;
+                    if (!d.success) { alert(d.error); return; }
+                    this.cl.confirm = null;
+                    this.cl.result = d;
+                    this.clLoadScripts();
+                    this.$nextTick(() => this.$refs.clResult && this.$refs.clResult.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+                },
+                async clLoadScripts() {
+                    const d = await this.clApi('/api/plans/scripts');
+                    if (d.success) { this.cl.scripts = d.scripts; this.cl.scriptsHost = d.folder_host; }
+                },
+                clCopy(text) { try { navigator.clipboard.writeText(text); } catch (e) { /* ignore */ } },
+                async clRescan(action) {
+                    const S = this.cl.scan;
+                    if (S.running) return;
+                    const d = await this.clApi('/api/plans/rescan-folders?action=' + action);
+                    if (!d.success) { alert(d.error); return; }
+                    if (!d.folders.length) { S.msg = 'Nothing marked, so nothing to rescan.'; return; }
+                    S.running = true;
+                    let i = 0;
+                    for (const f of d.folders) {
+                        i++;
+                        S.msg = `Scanning ${f.library}: ${f.folder} (${i} of ${d.folders.length})…`;
+                        const r = await this.clApi('/api/scan', { fast: true, library: f.library, folder: f.folder });
+                        if (r.detail || r.error) { S.msg = `Scan of ${f.folder} failed: ${r.detail || r.error}`; S.running = false; return; }
+                    }
+                    S.running = false;
+                    S.msg = `Rescanned ${d.folders.length} folder${d.folders.length === 1 ? '' : 's'}.`;
+                    if (this.cl.view === 'merged') this.clLoadMerged(true); else this.clLoadMoves();
+                    this.fetchVideos('reset');
+                },
+
+                // --- right-click: Mark for move ---
+                async mfmStart() {
+                    const F = this.mfm;
+                    const paths = Array.from(this.selectedPaths);
+                    Object.assign(F, { open: true, videos: [], chosen: [], msg: '', busy: true });
+                    const d = await this.clApi('/api/plans/files?paths=' + encodeURIComponent(paths.join('\n')));
+                    F.busy = false;
+                    if (!d.success) { F.msg = d.error || 'Failed'; return; }
+                    F.videos = d.videos;
+                    F.chosen = d.videos.flatMap(v => v.files.map(f => f.path));
+                    if (d.videos.every(v => v.files.length === 1)) await this.mfmMark();   // nothing to choose
+                },
+                mfmToggle(p) { const S = this.mfm.chosen, i = S.indexOf(p); if (i < 0) S.push(p); else S.splice(i, 1); },
+                async mfmMark() {
+                    const F = this.mfm;
+                    if (!F.chosen.length) return;
+                    F.busy = true;
+                    const d = await this.clApi('/api/plans/mark-move', { paths: F.chosen });
+                    F.busy = false;
+                    F.videos = [];
+                    F.msg = d.success ? `Marked ${d.marked} file${d.marked === 1 ? '' : 's'} to move.` : (d.error || 'Failed');
+                },
+                mfmGo() {
+                    this.activeMenu = null;
+                    this.mfm.open = false;
+                    this.cl.view = 'moves';
+                    this.openSettings('files');
+                    if (this.settingsLayout !== 'page') this.clOpen('moves');
                 },
 
                 // ===== Settings -> External DB (ext_db.py) =====
@@ -10361,6 +10649,7 @@ No metadata is changed.`)) return;
                 // list: the videos the menu was opened on when they aren't in a page list (Play History, the player)
                 async handleRightClick(event, video, list = null) {
                     this.activeMenu = null; // Reset first
+                    this.mfm.open = false;
                     this.menuVideo = video;
                     this.menuList = list;
 
@@ -18201,6 +18490,36 @@ No metadata is changed.`)) return;
             <button @click="refreshVideoMetadata" class="w-full text-left px-4 py-2 hover:bg-blue-600 text-green-400">Refresh Metadata</button>
             <div class="border-t border-gray-700 my-1"></div>
             <button @click="openFileInfo" class="w-full text-left px-4 py-2 hover:bg-blue-600" x-show="selectedPaths.size === 1">File Info</button>
+            <!-- Mark for move (Settings -> File Cleanup -> Files to move): a merged video's files are picked right here -->
+            <button x-show="!mfm.open" @click="mfmStart()" class="w-full text-left px-4 py-2 hover:bg-blue-600"
+                    title="Mark the file(s) to move to another library or folder; lustr writes the script that moves them"
+                    x-text="selectedPaths.size > 1 ? 'Mark for move (' + selectedPaths.size + ')…' : 'Mark for move…'"></button>
+            <div x-show="mfm.open" class="px-3 py-2 text-xs space-y-1.5 bg-gray-900/60 border-y border-gray-700">
+                <p class="text-gray-400 font-semibold">Mark for move</p>
+                <p x-show="mfm.busy" class="text-gray-400">…</p>
+                <template x-if="mfm.videos.length">
+                    <div class="space-y-1.5">
+                        <p class="text-gray-400">Which files?</p>
+                        <template x-for="v in mfm.videos" :key="v.video_id">
+                            <div class="space-y-0.5">
+                                <template x-for="f in v.files" :key="f.path">
+                                    <label class="flex items-start gap-1.5 cursor-pointer" :title="f.path">
+                                        <input type="checkbox" class="mt-0.5" :checked="!!mfm.chosen.includes(f.path)" @change="mfmToggle(f.path)">
+                                        <span class="break-all">
+                                            <span x-text="f.path.split('/').pop()"></span>
+                                            <span class="text-gray-500" x-text="[f.is_preferred ? 'primary' : '', f.resolution, f.file_size, f.mark === 'move' ? 'marked' : f.mark === 'delete' ? 'marked duplicate' : ''].filter(Boolean).join(' · ')"></span>
+                                        </span>
+                                    </label>
+                                </template>
+                            </div>
+                        </template>
+                        <button @click="mfmMark()" :disabled="!!(mfm.busy || !mfm.chosen.length)" class="bg-blue-700 hover:bg-blue-600 disabled:opacity-40 text-white rounded px-2 py-1"
+                                x-text="'Mark ' + mfm.chosen.length + ' file' + (mfm.chosen.length === 1 ? '' : 's')"></button>
+                    </div>
+                </template>
+                <p x-show="mfm.msg" class="text-green-300" x-text="mfm.msg"></p>
+                <button x-show="mfm.msg" @click="mfmGo()" class="text-blue-300 hover:text-blue-200">Go to Files to move →</button>
+            </div>
             <button x-show="selectedPaths.size === 1 && !!menuVideo?.movie_id" @click="activeMenu = null; mvOpenFromVideo(menuVideo)"
                     class="w-full text-left px-4 py-2 hover:bg-blue-600 text-blue-300 truncate" :title="menuVideo?.movie"
                     x-text="'Go to Movie: ' + (menuVideo?.movie || '')"></button>
@@ -19729,7 +20048,7 @@ No metadata is changed.`)) return;
                  :style="settingsLayout === 'page' ? '' : 'max-height: 80vh;'"
                  @click.outside="if (settingsLayout !== 'page') modals.settings = false"
                  :class="settingsLayout === 'page' ? 'w-full h-full flex-col md:flex-row'
-                         : 'bg-gray-800 rounded-lg w-[95%] shadow-2xl flex-col ' + ((settingsTab === 'extdb' || (settingsTab === 'tools' && toolsActiveTab === 'cleanup')) ? 'max-w-7xl' : 'max-w-3xl')">
+                         : 'bg-gray-800 rounded-lg w-[95%] shadow-2xl flex-col ' + ((settingsTab === 'extdb' || settingsTab === 'files' || (settingsTab === 'tools' && toolsActiveTab === 'cleanup')) ? 'max-w-7xl' : 'max-w-3xl')">
                 <!-- Header (popup) -->
                 <div x-show="settingsLayout !== 'page'" class="p-4 border-b border-gray-700 flex justify-between items-center shrink-0" data-drag-handle style="cursor: move">
                     <h3 class="font-bold text-xl">Settings</h3>
@@ -19822,6 +20141,11 @@ No metadata is changed.`)) return;
                             class="px-4 py-3 text-sm font-medium border-b-2 transition-colors"
                             :class="settingsTab === 'extdb' ? 'border-blue-500 text-white' : 'border-transparent text-gray-400 hover:text-gray-200'">
                         🌐 External DB
+                    </button>
+                    <button @click="settingsTab = 'files'; clOpen()"
+                            class="px-4 py-3 text-sm font-medium border-b-2 transition-colors"
+                            :class="settingsTab === 'files' ? 'border-blue-500 text-white' : 'border-transparent text-gray-400 hover:text-gray-200'">
+                        🗃️ File Cleanup
                     </button>
                     <button @click="settingsTab = 'appearance'" 
                             class="px-4 py-3 text-sm font-medium border-b-2 transition-colors"
@@ -21830,6 +22154,308 @@ No metadata is changed.`)) return;
 
 
                     <!-- Appearance Tab -->
+                    <!-- File Cleanup (file_plans.py): Merged files / Files to move / Host paths. Marks are kept until a scan sees the
+                         script's work; writing a script changes nothing. -->
+                    <div x-show="sShow('files', 'files')" class="space-y-4 text-sm"
+                         x-effect="if (!(modals.settings && sShow('files', 'files') && cl.view === 'merged')) clStop()">
+                        <!-- sub-page tabs (popup; the page has them in the sidebar) -->
+                        <div x-show="settingsLayout !== 'page'" class="flex gap-1 border-b border-gray-700">
+                            <template x-for="[k, label] in [['merged', 'Merged files'], ['moves', 'Files to move'], ['hostpaths', 'Host paths']]" :key="k">
+                                <button @click="clGo(k)" class="px-3 py-2 border-b-2 -mb-px"
+                                        :class="cl.view === k ? 'border-blue-500 text-white' : 'border-transparent text-gray-400 hover:text-gray-200'" x-text="label"></button>
+                            </template>
+                        </div>
+
+                        <!-- no host paths yet: the scripts can't be written -->
+                        <div x-show="cl.view !== 'hostpaths' && clMapsMissing()" class="bg-yellow-900/30 border border-yellow-700/60 rounded p-3 flex items-center gap-3">
+                            <span class="text-yellow-300 flex-1">lustr doesn't know where its folders are on the server yet, so it can't write scripts. Set the host paths first.</span>
+                            <button @click="clGo('hostpaths')" class="bg-yellow-700 hover:bg-yellow-600 px-3 py-1.5 rounded text-white shrink-0">Host paths…</button>
+                        </div>
+
+                        <!-- ===== confirm / result (both lists) ===== -->
+                        <div x-ref="clConfirm" x-show="cl.confirm && cl.view !== 'hostpaths'" class="bg-gray-900 border-2 rounded p-3 space-y-2"
+                             :class="cl.confirm && cl.confirm.action === 'delete' ? 'border-red-700' : 'border-blue-700'">
+                            <template x-if="cl.confirm">
+                                <div class="space-y-2">
+                                    <h4 class="font-bold" x-text="(cl.confirm.action === 'delete' ? 'Delete ' : 'Move ') + cl.confirm.items.length + ' file' + (cl.confirm.items.length === 1 ? '' : 's') + ' (' + clBytes(cl.confirm.total_bytes) + ')?'"></h4>
+                                    <template x-for="p in cl.confirm.problems" :key="p"><p class="text-red-400" x-text="p"></p></template>
+                                    <button x-show="cl.confirm.problems.length" @click="clGo('hostpaths')" class="bg-yellow-700 hover:bg-yellow-600 px-3 py-1 rounded text-white">Host paths…</button>
+                                    <div class="max-h-64 overflow-y-auto border border-gray-700 rounded text-xs font-mono">
+                                        <template x-for="i in cl.confirm.items" :key="i.path">
+                                            <div class="px-2 py-1 border-b border-gray-800">
+                                                <div class="break-all"><span :class="cl.confirm.action === 'delete' ? 'text-red-300' : 'text-blue-300'" x-text="cl.confirm.action === 'delete' ? 'delete ' : 'move '"></span><span x-text="i.host_path"></span> <span class="text-gray-500" x-text="clBytes(i.size)"></span></div>
+                                                <div x-show="i.target_host" class="break-all text-gray-400" x-text="'  → ' + i.target_host + '/'"></div>
+                                                <template x-for="s in i.sidecars" :key="s"><div class="break-all text-gray-500" x-text="'  + subtitles ' + s"></div></template>
+                                            </div>
+                                        </template>
+                                    </div>
+                                    <div x-show="cl.confirm.skipped.length" class="text-xs text-yellow-400">
+                                        <p x-text="cl.confirm.skipped.length + ' left out:'"></p>
+                                        <template x-for="s in cl.confirm.skipped" :key="s.path"><p class="font-mono break-all" x-text="s.path + ' – ' + s.reason"></p></template>
+                                    </div>
+                                    <p class="text-xs text-gray-400">This only writes the script; nothing is changed until you run it on the server. Your marks stay as they are.</p>
+                                    <div class="flex gap-2">
+                                        <button @click="clWriteScript()" :disabled="!!(cl.confirming || cl.confirm.problems.length || !cl.confirm.items.length)"
+                                                class="px-3 py-1.5 rounded text-white disabled:opacity-40" :class="cl.confirm.action === 'delete' ? 'bg-red-700 hover:bg-red-600' : 'bg-blue-700 hover:bg-blue-600'">Write the script</button>
+                                        <button @click="cl.confirm = null" class="bg-gray-700 hover:bg-gray-600 px-3 py-1.5 rounded">Cancel</button>
+                                    </div>
+                                </div>
+                            </template>
+                        </div>
+                        <div x-ref="clResult" x-show="cl.result && cl.view !== 'hostpaths'" class="bg-green-900/20 border border-green-700/60 rounded p-3 space-y-2">
+                            <template x-if="cl.result">
+                                <div class="space-y-2">
+                                    <div class="flex items-start gap-2">
+                                        <p class="flex-1 text-green-300 font-semibold" x-text="'Script written: ' + cl.result.name + ' (' + cl.result.count + ' file' + (cl.result.count === 1 ? '' : 's') + ')'"></p>
+                                        <button @click="cl.result = null" class="text-gray-400 hover:text-white text-lg leading-none shrink-0" title="Dismiss (the script stays saved)">&times;</button>
+                                    </div>
+                                    <p class="text-gray-300">On the server, see what it will do first, then run it:</p>
+                                    <template x-for="cmd in ['bash ' + cl.result.host_path + ' --dry-run', 'bash ' + cl.result.host_path]" :key="cmd">
+                                        <div class="flex items-center gap-2">
+                                            <code class="flex-1 bg-gray-900 rounded px-2 py-1 font-mono text-xs break-all" x-text="cmd"></code>
+                                            <button @click="clCopy(cmd)" class="text-xs bg-gray-700 hover:bg-gray-600 px-2 py-1 rounded shrink-0">Copy</button>
+                                        </div>
+                                    </template>
+                                    <p class="text-xs text-gray-400">It shows every step and writes a log to <span class="font-mono break-all" x-text="cl.result.log_host"></span>.
+                                        Files that changed since you marked them are left alone. When it has run, click <span class="text-gray-200">Rescan affected folders</span>.</p>
+                                </div>
+                            </template>
+                        </div>
+                        <!-- ===== Merged files ===== -->
+                        <div x-show="cl.view === 'merged'" class="space-y-3">
+                            <p class="text-gray-400">Every video made of more than one file. Compare the files (play them: switching keeps your place), pick the
+                                primary, and mark the copies you don't want as <span class="text-red-300">duplicates</span>. lustr then writes a script that deletes them on the server.</p>
+                            <div class="flex flex-wrap gap-2 items-center">
+                                <input type="text" x-model="cl.merged.q" @input.debounce.400ms="clLoadMerged()" placeholder="Search title or path"
+                                       class="flex-1 min-w-[12rem] bg-gray-900 border border-gray-600 rounded px-2 py-1.5">
+                                <select x-model="cl.merged.library" @change="clLoadMerged()" class="bg-gray-900 border border-gray-600 rounded px-2 py-1.5">
+                                    <option value="">All libraries</option>
+                                    <template x-for="n in clLibNames()" :key="'cll' + n"><option :value="n" x-text="n"></option></template>
+                                </select>
+                                <select x-model="cl.merged.show" @change="clLoadMerged()" class="bg-gray-900 border border-gray-600 rounded px-2 py-1.5">
+                                    <option value="all">All</option>
+                                    <option value="unmarked">No duplicates marked</option>
+                                    <option value="marked">Duplicates marked</option>
+                                </select>
+                                <button @click="clGo('hostpaths')" class="bg-gray-700 hover:bg-gray-600 px-3 py-1.5 rounded">Host paths…</button>
+                            </div>
+                            <div class="flex flex-wrap gap-2 items-center bg-gray-900 border border-gray-700 rounded p-2">
+                                <span class="flex-1 text-gray-300" x-text="cl.merged.total + ' merged video' + (cl.merged.total === 1 ? '' : 's') + ' · ' + cl.merged.markedFiles + ' file' + (cl.merged.markedFiles === 1 ? '' : 's') + ' marked as duplicate'"></span>
+                                <button @click="clPreview('delete')" :disabled="!cl.merged.markedFiles" class="bg-red-700 hover:bg-red-600 disabled:opacity-40 px-3 py-1.5 rounded text-white">Write delete script…</button>
+                                <button @click="clRescan('delete')" :disabled="!!cl.scan.running" class="bg-gray-700 hover:bg-gray-600 disabled:opacity-40 px-3 py-1.5 rounded"
+                                        title="Rescan the library folders that hold the marked files">Rescan affected folders</button>
+                            </div>
+                            <p x-show="cl.scan.msg" class="text-xs text-gray-400" x-text="cl.scan.msg"></p>
+
+                            <!-- compare player -->
+                            <div x-show="cl.cmp.path" x-ref="clPlayer" class="bg-black rounded border border-gray-700 overflow-hidden sticky top-0 z-10">
+                                <div class="flex items-center gap-2 px-3 py-1.5 bg-gray-900 text-xs">
+                                    <span class="text-gray-200 font-semibold truncate" x-text="cl.cmp.title"></span>
+                                    <span class="text-gray-400 truncate flex-1" x-text="(cl.cmp.path || '').split('/').pop() + (cl.cmp.label ? ' · ' + cl.cmp.label : '') + (cl.cmp.src ? ' · ' + cl.cmp.src.label : '')"></span>
+                                    <button @click="clFull()" class="text-blue-300 hover:text-blue-200 shrink-0">Full player</button>
+                                    <button @click="clStop()" class="text-gray-400 hover:text-white text-lg leading-none shrink-0" title="Close">&times;</button>
+                                </div>
+                                <video x-ref="clVideo" controls playsinline class="w-full max-h-[40vh] bg-black"></video>
+                                <p x-show="cl.cmp.loading" class="px-3 py-1 text-xs text-gray-400">Opening…</p>
+                                <p x-show="cl.cmp.err" class="px-3 py-1 text-xs text-red-400" x-text="cl.cmp.err"></p>
+                            </div>
+
+                            <p x-show="cl.merged.loading" class="text-gray-400">Loading…</p>
+                            <p x-show="cl.merged.err" class="text-red-400" x-text="cl.merged.err"></p>
+                            <p x-show="!cl.merged.loading && !cl.merged.err && !cl.merged.items.length" class="text-gray-500">No merged videos here.</p>
+                            <template x-for="v in cl.merged.items" :key="v.video_id">
+                                <div :id="'cl-v-' + v.video_id" class="bg-gray-900 border border-gray-700 rounded">
+                                    <div class="flex items-center gap-2 px-3 py-2 border-b border-gray-700">
+                                        <span class="font-semibold truncate" x-text="v.title"></span>
+                                        <span class="text-xs text-gray-500 shrink-0" x-text="v.library"></span>
+                                        <span x-show="v.multipart" class="text-xs bg-gray-700 rounded px-1.5 shrink-0" title="Its parts are pieces of one copy, not duplicates; only the other copies can be marked">multi-part + copies</span>
+                                        <span x-show="v.marked" class="ml-auto text-xs text-red-300 shrink-0" x-text="v.marked + ' to delete'"></span>
+                                    </div>
+                                    <div class="overflow-x-auto">
+                                        <table class="w-full text-xs">
+                                            <thead class="text-gray-500"><tr class="text-left">
+                                                <th class="px-3 py-1 font-normal"></th><th class="px-2 py-1 font-normal">File</th><th class="px-2 py-1 font-normal">Library</th><th class="px-2 py-1 font-normal">Resolution</th>
+                                                <th class="px-2 py-1 font-normal">Codec</th><th class="px-2 py-1 font-normal">Length</th><th class="px-2 py-1 font-normal">Bitrate</th>
+                                                <th class="px-2 py-1 font-normal">Size</th><th class="px-2 py-1 font-normal">Mark</th>
+                                            </tr></thead>
+                                            <tbody>
+                                                <template x-for="f in v.files" :key="f.path">
+                                                    <tr class="border-t border-gray-800 align-top"
+                                                        :class="{ 'bg-red-900/20': f.mark === 'delete', 'bg-blue-900/30': cl.cmp.path === f.path }">
+                                                        <td class="px-3 py-1.5 whitespace-nowrap">
+                                                            <button @click="clPlay(v, f)" :disabled="!f.exists" class="text-blue-300 hover:text-blue-200 disabled:opacity-30" title="Play here (keeps your place when you switch files)">▶</button>
+                                                        </td>
+                                                        <td class="px-2 py-1.5 min-w-[16rem]">
+                                                            <div class="flex items-center gap-1.5">
+                                                                <span x-show="f.is_preferred" class="text-[10px] bg-green-700 text-white rounded px-1 shrink-0">PRIMARY</span>
+                                                                <span x-show="f.part" class="text-[10px] bg-gray-700 rounded px-1 shrink-0" x-text="'part ' + f.part"></span>
+                                                                <span x-show="!f.exists" class="text-[10px] bg-red-800 rounded px-1 shrink-0">not found</span>
+                                                                <span class="font-mono break-all text-gray-200" x-text="f.path"></span>
+                                                            </div>
+                                                            <div class="font-mono break-all" :class="f.host_path ? 'text-gray-500' : 'text-yellow-500'"
+                                                                 x-text="f.host_path ? 'host: ' + f.host_path : 'no host path for this folder'"></div>
+                                                            <div x-show="f.mark === 'move'" class="text-blue-300" x-text="'to move' + (f.target_folder ? ' → ' + f.target_folder : ' (no folder yet)')"></div>
+                                                        </td>
+                                                        <td class="px-2 py-1.5 whitespace-nowrap" :class="f.library !== v.library ? 'text-yellow-300' : ''"
+                                                            :title="f.library !== v.library ? 'Not the video\'s library (' + v.library + ')' : ''" x-text="f.library || '–'"></td>
+                                                        <td class="px-2 py-1.5 whitespace-nowrap" x-text="f.resolution || '–'"></td>
+                                                        <td class="px-2 py-1.5 whitespace-nowrap" x-text="f.codec || '–'"></td>
+                                                        <td class="px-2 py-1.5 whitespace-nowrap" x-text="f.length || '–'"></td>
+                                                        <td class="px-2 py-1.5 whitespace-nowrap" x-text="f.total_bitrate || '–'"></td>
+                                                        <td class="px-2 py-1.5 whitespace-nowrap" x-text="clBytes(f.bytes) || f.file_size || '–'"></td>
+                                                        <td class="px-2 py-1.5 whitespace-nowrap">
+                                                            <div class="flex flex-wrap gap-1">
+                                                                <button x-show="!f.is_preferred && !v.multipart" @click="clPrimary(v, f)" class="bg-gray-700 hover:bg-green-700 rounded px-2 py-0.5">Make primary</button>
+                                                                <template x-if="!f.is_preferred && !f.part">
+                                                                    <span class="inline-flex rounded overflow-hidden border border-gray-600">
+                                                                        <button @click="clMark(v, f, null)" class="px-2 py-0.5" :class="f.mark !== 'delete' ? 'bg-gray-600 text-white' : 'bg-gray-800 text-gray-400 hover:text-white'">Keep</button>
+                                                                        <button @click="clMark(v, f, 'delete')" class="px-2 py-0.5" :class="f.mark === 'delete' ? 'bg-red-700 text-white' : 'bg-gray-800 text-gray-400 hover:text-white'">Duplicate</button>
+                                                                    </span>
+                                                                </template>
+                                                                <button x-show="f.mark !== 'move' && f.mark !== 'delete'" @click="clMark(v, f, 'move')" class="bg-gray-800 border border-gray-600 hover:bg-blue-700 rounded px-2 py-0.5"
+                                                                        title="Mark this file to move to another library / folder (Files to move)">Move…</button>
+                                                                <button x-show="f.mark === 'move'" @click="clMark(v, f, null)" class="bg-blue-800 hover:bg-blue-700 rounded px-2 py-0.5" title="Unmark">Moving ✕</button>
+                                                            </div>
+                                                        </td>
+                                                    </tr>
+                                                </template>
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                </div>
+                            </template>
+                            <div x-show="cl.merged.total > 100" class="flex items-center gap-2 justify-center text-xs">
+                                <button @click="clPage(-1)" :disabled="cl.merged.offset === 0" class="bg-gray-700 hover:bg-gray-600 disabled:opacity-40 px-3 py-1 rounded">‹ Previous</button>
+                                <span class="text-gray-400" x-text="(cl.merged.offset + 1) + '–' + Math.min(cl.merged.offset + 100, cl.merged.total) + ' of ' + cl.merged.total"></span>
+                                <button @click="clPage(1)" :disabled="cl.merged.offset + 100 >= cl.merged.total" class="bg-gray-700 hover:bg-gray-600 disabled:opacity-40 px-3 py-1 rounded">Next ›</button>
+                            </div>
+                        </div>
+
+                        <!-- ===== Files to move ===== -->
+                        <div x-show="cl.view === 'moves'" class="space-y-3">
+                            <p class="text-gray-400">Files you marked to move (right-click a video → <span class="text-gray-200">Mark for move…</span>, or Move… in Merged files).
+                                Pick where each goes, then lustr writes a script that moves them on the server. After the move a rescan finds them again
+                                with all their metadata, as the same video.</p>
+                            <div class="flex flex-wrap gap-2 items-center bg-gray-900 border border-gray-700 rounded p-2">
+                                <span class="flex-1 text-gray-300" x-text="cl.moves.items.length + ' file' + (cl.moves.items.length === 1 ? '' : 's') + ' marked · ' + cl.moves.items.filter(i => i.status === 'ready').length + ' ready'"></span>
+                                <button @click="clGo('hostpaths')" class="bg-gray-700 hover:bg-gray-600 px-3 py-1.5 rounded">Host paths…</button>
+                                <button @click="clPreview('move')" :disabled="!cl.moves.items.some(i => i.status === 'ready')" class="bg-blue-700 hover:bg-blue-600 disabled:opacity-40 px-3 py-1.5 rounded text-white">Write move script…</button>
+                                <button @click="clRescan('move')" :disabled="!!cl.scan.running" class="bg-gray-700 hover:bg-gray-600 disabled:opacity-40 px-3 py-1.5 rounded"
+                                        title="Rescan the library folders the files are in and the ones they go to">Rescan affected folders</button>
+                            </div>
+                            <p x-show="cl.scan.msg" class="text-xs text-gray-400" x-text="cl.scan.msg"></p>
+
+                            <!-- target folder picker -->
+                            <div class="bg-gray-900 border border-gray-700 rounded p-3 space-y-2">
+                                <div class="flex flex-wrap items-center gap-2">
+                                    <span class="text-gray-300">Move to library</span>
+                                    <select x-model="cl.moves.lib" @change="clBrowse(null)" class="bg-gray-800 border border-gray-600 rounded px-2 py-1">
+                                        <template x-for="n in clLibNames()" :key="'clm' + n"><option :value="n" x-text="n"></option></template>
+                                    </select>
+                                    <span class="text-gray-400">folder</span>
+                                    <span class="font-mono text-cyan-400 break-all" x-text="cl.moves.path || '(pick one below)'"></span>
+                                </div>
+                                <div class="max-h-48 overflow-y-auto border border-gray-700 rounded bg-gray-800">
+                                    <button x-show="cl.moves.path" @click="clUp()" class="w-full text-left px-3 py-1 hover:bg-gray-700 text-gray-400">⬑ up</button>
+                                    <template x-for="e in cl.moves.entries" :key="e.path">
+                                        <button @click="clBrowse(e.path)" class="w-full text-left px-3 py-1 hover:bg-gray-700 font-mono truncate" x-text="'📁 ' + e.name"></button>
+                                    </template>
+                                    <p x-show="cl.moves.path && !cl.moves.entries.length && !cl.moves.browsing" class="px-3 py-1 text-gray-500">No sub-folders.</p>
+                                </div>
+                                <div class="flex flex-wrap items-center gap-2">
+                                    <span class="text-gray-400">New sub-folder (optional)</span>
+                                    <input type="text" x-model="cl.moves.sub" :disabled="!cl.moves.path" placeholder="e.g. 2026/new"
+                                           class="flex-1 min-w-[10rem] bg-gray-800 border border-gray-600 rounded px-2 py-1 font-mono disabled:opacity-40">
+                                    <button @click="clSetTarget()" :disabled="!cl.moves.path || !cl.moves.sel.length"
+                                            class="bg-blue-700 hover:bg-blue-600 disabled:opacity-40 px-3 py-1.5 rounded text-white"
+                                            x-text="'Send selected here (' + cl.moves.sel.length + ')'"></button>
+                                </div>
+                                <p x-show="clTargetFolder()" class="text-xs text-gray-500 font-mono break-all" x-text="'→ ' + clTargetFolder()"></p>
+                            </div>
+
+                            <p x-show="cl.moves.loading" class="text-gray-400">Loading…</p>
+                            <p x-show="cl.moves.err" class="text-red-400" x-text="cl.moves.err"></p>
+                            <p x-show="!cl.moves.loading && !cl.moves.items.length" class="text-gray-500">No files are marked to move.</p>
+                            <div x-show="cl.moves.items.length" class="overflow-x-auto bg-gray-900 border border-gray-700 rounded">
+                                <table class="w-full text-xs">
+                                    <thead class="text-gray-500"><tr class="text-left">
+                                        <th class="px-3 py-1.5"><input type="checkbox" :checked="!!(cl.moves.sel.length && cl.moves.sel.length === cl.moves.items.length)" @change="clMoveSelAll($event.target.checked)"></th>
+                                        <th class="px-2 py-1.5 font-normal">Video / file</th><th class="px-2 py-1.5 font-normal">From</th>
+                                        <th class="px-2 py-1.5 font-normal">To</th><th class="px-2 py-1.5 font-normal">Status</th><th></th>
+                                    </tr></thead>
+                                    <tbody>
+                                        <template x-for="m in cl.moves.items" :key="m.path">
+                                            <tr class="border-t border-gray-800 align-top">
+                                                <td class="px-3 py-1.5"><input type="checkbox" :checked="!!cl.moves.sel.includes(m.path)" @change="clMoveSelToggle(m.path)"></td>
+                                                <td class="px-2 py-1.5 min-w-[12rem]">
+                                                    <div class="text-gray-200" x-text="m.title"></div>
+                                                    <div class="text-gray-500" x-text="[m.resolution, m.codec, m.length, m.file_size].filter(Boolean).join(' · ')"></div>
+                                                </td>
+                                                <td class="px-2 py-1.5 min-w-[14rem]">
+                                                    <div class="text-gray-400" x-text="m.library"></div>
+                                                    <div class="font-mono break-all" x-text="m.path"></div>
+                                                    <div class="font-mono break-all" :class="m.host_path ? 'text-gray-500' : 'text-yellow-500'" x-text="m.host_path ? 'host: ' + m.host_path : 'no host path'"></div>
+                                                </td>
+                                                <td class="px-2 py-1.5 min-w-[14rem]">
+                                                    <template x-if="m.target_folder">
+                                                        <div>
+                                                            <div class="text-gray-400" x-text="m.target_library"></div>
+                                                            <div class="font-mono break-all" x-text="m.target_folder"></div>
+                                                            <div class="font-mono break-all" :class="m.host_target ? 'text-gray-500' : 'text-yellow-500'" x-text="m.host_target ? 'host: ' + m.host_target : 'no host path'"></div>
+                                                        </div>
+                                                    </template>
+                                                    <span x-show="!m.target_folder" class="text-gray-500">–</span>
+                                                </td>
+                                                <td class="px-2 py-1.5 whitespace-nowrap" :class="clStatus(m.status)[1]" x-text="clStatus(m.status)[0]"></td>
+                                                <td class="px-2 py-1.5"><button @click="clUnmarkMoves([m.path])" class="text-gray-400 hover:text-red-400" title="Unmark">&times;</button></td>
+                                            </tr>
+                                        </template>
+                                    </tbody>
+                                </table>
+                            </div>
+                            <button x-show="cl.moves.sel.length" @click="clUnmarkMoves(cl.moves.sel.slice())" class="text-xs text-red-400 hover:text-red-300"
+                                    x-text="'Unmark selected (' + cl.moves.sel.length + ')'"></button>
+                        </div>
+
+                        <div x-show="cl.view !== 'hostpaths' && cl.scripts.length" class="text-xs text-gray-500 space-y-1">
+                            <p x-text="'Scripts are saved in ' + (cl.scriptsHost || 'data/scripts') + ' (the newest 20):'"></p>
+                            <template x-for="s in cl.scripts" :key="s.name">
+                                <p class="font-mono" x-text="s.name + '  ·  ' + s.written.replace('T', ' ') + (s.ran ? '  ·  has a log (ran)' : '')"></p>
+                            </template>
+                        </div>
+
+                        <!-- ===== Host paths ===== -->
+                        <div x-show="cl.view === 'hostpaths'" class="space-y-3">
+                            <p class="text-gray-400">lustr runs in a container and only sees its own folder names (like <span class="font-mono">/media</span>).
+                                The scripts run on the server itself, so they need the server's path for each folder. One setting for all of lustr.</p>
+                            <div class="bg-gray-900 border border-gray-700 rounded p-3 space-y-2">
+                                <div class="flex gap-2 text-xs text-gray-400 px-1">
+                                    <span class="w-44 shrink-0">Folder in lustr</span><span class="w-4"></span><span class="flex-1">Same folder on the server</span><span class="w-7"></span>
+                                </div>
+                                <template x-for="(m, i) in cl.maps" :key="i">
+                                    <div class="space-y-0.5">
+                                        <div class="flex gap-2 items-center">
+                                            <input type="text" x-model="m.container" placeholder="/media" class="w-44 shrink-0 bg-gray-800 border border-gray-600 rounded px-2 py-1.5 font-mono text-cyan-400">
+                                            <span class="w-4 text-center text-gray-500">&rarr;</span>
+                                            <input type="text" x-model="m.host" placeholder="e.g. /mnt/videos" class="flex-1 min-w-0 bg-gray-800 border border-gray-600 rounded px-2 py-1.5 font-mono">
+                                            <button @click="cl.maps.splice(i, 1)" class="w-7 text-gray-400 hover:text-red-400 text-lg leading-none" title="Remove">&times;</button>
+                                        </div>
+                                        <p x-show="m.hint" class="text-xs text-gray-500 pl-1" x-text="'Docker reports: ' + m.hint + (m.host ? '' : ' – check it before you use it')"></p>
+                                        <p x-show="m.container === cl.dataDir" class="text-xs text-gray-500 pl-1">lustr's data folder: the scripts are saved in its scripts folder.</p>
+                                    </div>
+                                </template>
+                                <div class="flex flex-wrap gap-2 items-center pt-1">
+                                    <button @click="cl.maps.push({ container: '', host: '', hint: '' })" class="text-xs bg-gray-700 hover:bg-gray-600 px-3 py-1.5 rounded">+ Add folder</button>
+                                    <button @click="clSaveHostPaths()" :disabled="!clMapsDirty()" class="bg-blue-600 hover:bg-blue-700 disabled:opacity-40 px-3 py-1.5 rounded text-white">Save</button>
+                                    <span class="text-xs" :class="cl.mapsErr ? 'text-red-400' : 'text-green-400'" x-text="cl.mapsMsg"></span>
+                                </div>
+                            </div>
+                            <p class="text-xs text-gray-500">Find them in your compose file / Portainer stack: each volume line reads
+                                <span class="font-mono">server-path:lustr-path</span>, e.g. <span class="font-mono">/mnt/videos:/media:ro</span>.
+                                A network share mounted on the server needs the server's mount folder, not the NAS's own path. The longest matching folder wins.</p>
+                        </div>
+                    </div>
+
                     <div x-show="sShow('appearance', 'appearance')" class="space-y-5">
 
                         <!-- Header buttons: hide the ones you don't use (this browser) -->

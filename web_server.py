@@ -72,6 +72,7 @@ from routes.collections import router as collections_router
 from routes.movies import router as movies_router
 from routes.images import router as images_router
 from routes.tv import router as tv_router
+from routes.file_plans import router as file_plans_router   # Settings -> File Cleanup
 import support
 
 
@@ -345,6 +346,8 @@ def inject_dependencies():
     routes.clips.set_model(model)
     routes.clips.start_background()
 
+    import routes.file_plans
+    routes.file_plans.set_model(model)
     import routes.home
     routes.home.set_model(model)
     routes.home.set_watch_history(watch_history_instance)
@@ -445,6 +448,7 @@ def register_routes():
     app.include_router(movies_router)
     app.include_router(images_router)
     app.include_router(tv_router)
+    app.include_router(file_plans_router)
     app.include_router(support.router)            # problem report, log level, browser errors
 
 

@@ -521,6 +521,16 @@ class LibraryModel:
         import db_maintenance as dm
         roots = dm.roots_from(self.libraries)
 
+        # Files marked in Settings -> File Cleanup whose script has run: a moved file takes its new path
+        # (same video, nothing new to add), a deleted duplicate leaves its video - before the walk, so
+        # neither is seen as new / missing below
+        if self.use_sqlite:
+            try:
+                import file_plans
+                file_plans.apply_pending(self.db.get_connection(), self.db._get_library_for_path)
+            except Exception as e:
+                print(f"[File Cleanup] applying marked files failed: {e}")
+
         # Walk the library folders first, several at once (network shares answer faster in
         # parallel); the results are processed below in the usual order
         walked = self._walk_roots(all_paths)
@@ -539,7 +549,10 @@ class LibraryModel:
         owner = self._root_owners()
         for lib_path in all_paths:
             if not os.path.exists(lib_path): continue
-            content = media_kind.content_of(self, owner.get(lib_path))
+            # a sub-folder (File Cleanup rescans only the folders it touched) takes its library's settings
+            lib_of = owner.get(lib_path) or next((owner[r] for r in sorted(owner, key=len, reverse=True)
+                                                  if lib_path.startswith(r.rstrip(os.sep) + os.sep)), None)
+            content = media_kind.content_of(self, lib_of)
             if content == 'images':                     # an images-only library: its videos are in Images
                 continue
             for root, dirs, filenames in walked.get(lib_path, []):

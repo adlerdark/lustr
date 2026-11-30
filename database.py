@@ -395,6 +395,8 @@ class Database:
                 cursor.execute('ALTER TABLE file_versions ADD COLUMN part INTEGER')
                 conn.commit()
             cursor.execute('CREATE INDEX IF NOT EXISTS idx_file_versions_library ON file_versions(library, video_id)')
+            import file_plans                    # Settings -> File Cleanup: files marked to delete / move
+            file_plans.ensure_schema(conn)
             self.refresh_file_libraries()
             # Collections (roadmap #9) live in playlists too: kind 'collection' (manual) or 'smart'
             pcols = {r[1] for r in cursor.execute('PRAGMA table_info(playlists)').fetchall()}

@@ -17,6 +17,7 @@
   {"id": "tag-mappings", "title": "Tag mappings", "group": "External data", "status": "done", "settings": []},
 
   {"id": "scans", "title": "Scans & file changes", "group": "Keep it tidy", "status": "done", "settings": []},
+  {"id": "file-cleanup", "title": "File Cleanup: duplicates & moving files", "group": "Keep it tidy", "status": "done", "settings": ["files"]},
   {"id": "maintenance", "title": "Maintenance & backups", "group": "Keep it tidy", "status": "done", "settings": ["maintenance", "importexport"]},
   {"id": "corrupt", "title": "Corrupt files", "group": "Keep it tidy", "status": "done", "settings": []},
   {"id": "captions", "title": "Captions", "group": "Keep it tidy", "status": "done", "settings": ["captions"]},
