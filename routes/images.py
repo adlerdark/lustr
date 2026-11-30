@@ -81,11 +81,12 @@ def _filters(tags, tags_exclude, sites, sites_exclude, cast, favorites):
 @router.get('/albums')
 def albums(library: Optional[str] = None, sort: str = 'name', q: str = '', page: int = 1, limit: int = 120,
            tags: str = '', tags_exclude: str = '', sites: str = '', sites_exclude: str = '', cast: str = '',
-           favorites: bool = False, model=Depends(get_model)):
-    """One page of albums -> {albums, total, letters}. cast=<name> (with no library): a performer's albums."""
+           favorites: bool = False, gallery: Optional[int] = None, model=Depends(get_model)):
+    """One page of albums -> {albums, total, letters}. cast=<name> (with no library): a performer's albums.
+    gallery=<id>: the albums in that gallery; otherwise galleries come first, as cards."""
     try:
         conn = _conn()
-        return {'success': True, **images.listing(conn, _shown_libraries(conn, library), sort, q, page, limit,
+        return {'success': True, **images.listing(conn, _shown_libraries(conn, library), sort, q, page, limit, gallery=gallery,
                                                   **_filters(tags, tags_exclude, sites, sites_exclude, cast, favorites))}
     except Exception as e:
         return _err(e)
@@ -125,7 +126,7 @@ def album(folder: str, request: Request, model=Depends(get_model)):
         meta = conn.execute('SELECT favorite FROM image_albums WHERE folder = ?', (folder,)).fetchone()
         return {'success': True, 'folder': folder, 'name': images.album_title(conn, folder), 'favorite': bool(meta and meta[0]),
                 'meta': images.album_meta(conn, [folder]).get(folder, {}), 'images': images.album_images(conn, folder),
-                'videos': _cards(conn, images.linked_videos(conn, folder), request)}
+                'videos': _cards(conn, images.linked_videos(conn, folder), request), 'gallery': images.gallery_of(conn, folder)}
     except Exception as e:
         return _err(e)
 
@@ -397,6 +398,80 @@ def favorite(body: FavoriteBody, model=Depends(get_model)):
     try:
         images.set_favorite(_conn(), ids=body.ids or [], folder=body.folder, on=body.on)
         return {'success': True}
+    except Exception as e:
+        return _err(e)
+
+
+# ----- galleries: your own groups of albums (in lustr only) -----
+class GalleryAddBody(BaseModel):
+    folders: List[str] = []
+    gallery_id: Optional[int] = None       # an existing gallery, or
+    name: Optional[str] = None             # a new one (one of that name already: that one)
+
+
+class GalleryBody(BaseModel):
+    id: int
+    name: Optional[str] = None
+    image_id: Optional[int] = None         # /galleries/cover: the photo (none: its first album's cover again)
+
+
+def _check_folders(conn, folders):
+    for f in folders:
+        if not _may_see(conn, folder=f):
+            raise PermissionError('Not one of your albums: ' + f)
+
+
+@router.get('/galleries')
+def gallery_list(model=Depends(get_model)):
+    try:
+        return {'success': True, 'galleries': images.galleries(_conn())}
+    except Exception as e:
+        return _err(e)
+
+
+@router.post('/galleries/add')
+def gallery_add(body: GalleryAddBody, model=Depends(get_model)):
+    try:
+        conn = _conn()
+        _check_folders(conn, body.folders)
+        return {'success': True, 'gallery': images.gallery_add(conn, body.folders, body.gallery_id, body.name)}
+    except Exception as e:
+        return _err(e)
+
+
+@router.post('/galleries/remove')
+def gallery_remove(body: FoldersBody, model=Depends(get_model)):
+    try:
+        conn = _conn()
+        _check_folders(conn, body.folders)
+        return {'success': True, 'removed': images.gallery_remove(conn, body.folders)}
+    except Exception as e:
+        return _err(e)
+
+
+@router.post('/galleries/rename')
+def gallery_rename(body: GalleryBody, model=Depends(get_model)):
+    try:
+        return {'success': True, 'renamed': images.gallery_rename(_conn(), body.id, body.name)}
+    except Exception as e:
+        return _err(e)
+
+
+@router.post('/galleries/cover')
+def gallery_cover(body: GalleryBody, model=Depends(get_model)):
+    try:
+        conn = _conn()
+        if body.image_id is not None and not _may_see(conn, image_id=body.image_id):
+            return _err('Not found')
+        return {'success': True, 'set': images.gallery_set_cover(conn, body.id, body.image_id)}
+    except Exception as e:
+        return _err(e)
+
+
+@router.post('/galleries/delete')
+def gallery_delete(body: GalleryBody, model=Depends(get_model)):
+    try:
+        return {'success': True, 'albums': images.gallery_delete(_conn(), body.id)}
     except Exception as e:
         return _err(e)
 

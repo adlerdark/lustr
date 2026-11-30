@@ -527,5 +527,95 @@ class MovedPhotos(unittest.TestCase):
         self.assertEqual(images.relabel(self.conn, [('C', self.a), ('D', inner)]), 0)
 
 
+class Galleries(unittest.TestCase):
+    """Your own groups of albums: the list shows the gallery instead of its albums; opening it shows them."""
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix='lustr-gal-')
+        self.root = os.path.join(self.dir, 'Lib')
+        self.conn = sqlite3.connect(':memory:')
+        self.conn.execute('CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT, updated_at TEXT)')
+        images.ensure_schema(self.conn)
+        paths = []
+        for album in ('Beach', 'Studio', 'Garden', 'Zoo'):
+            for n in ('1.jpg', '2.jpg'):
+                p = os.path.join(self.root, album, n)
+                _jpeg(p)
+                paths.append(p)
+        images.sync(self.conn, 'Lib', [self.root], paths)
+        self.f = {a: os.path.join(self.root, a) for a in ('Beach', 'Studio', 'Garden', 'Zoo')}
+
+    def names(self, **kw):
+        return [a['name'] for a in images.albums(self.conn, ['Lib'], **kw)]
+
+    def test_a_gallery_takes_its_albums_out_of_the_list(self):
+        g = images.gallery_add(self.conn, [self.f['Beach'], self.f['Studio']], name='Jane Doe')
+        self.assertEqual(self.names(), ['Jane Doe', 'Garden', 'Zoo'])            # galleries first
+        card = images.albums(self.conn, ['Lib'])[0]
+        self.assertEqual((card['gallery'], card['albums'], card['count']), (g['id'], 2, 4))
+        self.assertTrue(card['cover_id'])                                          # its first album's cover
+        self.assertEqual(self.names(gallery=g['id']), ['Beach', 'Studio'])
+
+    def test_search_finds_albums_inside_and_galleries_by_name(self):
+        images.gallery_add(self.conn, [self.f['Beach']], name='Jane Doe')
+        found = images.albums(self.conn, ['Lib'], q='beach')
+        self.assertEqual([(a['name'], a['gallery_name']) for a in found], [('Beach', 'Jane Doe')])
+        self.assertEqual(self.names(q='jane'), ['Jane Doe'])
+
+    def test_same_name_is_the_same_gallery_and_one_gallery_per_album(self):
+        a = images.gallery_add(self.conn, [self.f['Beach']], name='Jane Doe')
+        b = images.gallery_add(self.conn, [self.f['Studio']], name='jane doe')
+        self.assertEqual(a['id'], b['id'])
+        c = images.gallery_add(self.conn, [self.f['Beach']], name='Other')         # moved: out of Jane Doe
+        self.assertEqual(self.names(gallery=a['id']), ['Studio'])
+        self.assertEqual(self.names(gallery=c['id']), ['Beach'])
+
+    def test_remove_rename_delete_and_empty_ones_go(self):
+        g = images.gallery_add(self.conn, [self.f['Beach'], self.f['Studio']], name='Jane')
+        self.assertEqual(images.gallery_remove(self.conn, [self.f['Beach']]), 1)
+        self.assertIn('Beach', self.names())
+        images.gallery_rename(self.conn, g['id'], 'Jane Doe')
+        self.assertEqual(images.galleries(self.conn), [{'id': g['id'], 'name': 'Jane Doe', 'albums': 1}])
+        images.gallery_add(self.conn, [self.f['Zoo']], name='Other')
+        with self.assertRaises(ValueError):
+            images.gallery_rename(self.conn, g['id'], 'other')                     # that name is taken
+        self.assertEqual(images.gallery_delete(self.conn, g['id']), 1)
+        self.assertIn('Studio', self.names())
+        images.gallery_remove(self.conn, [self.f['Zoo']])                          # Other is empty now: gone
+        self.assertEqual(images.galleries(self.conn), [])
+
+    def test_the_jump_letters_skip_galleries(self):
+        images.gallery_add(self.conn, [self.f['Zoo']], name='Zed')
+        d = images.listing(self.conn, ['Lib'])
+        self.assertEqual([a['name'] for a in d['albums']], ['Zed', 'Beach', 'Garden', 'Studio'])
+        self.assertEqual(d['letters'][0], {'letter': 'B', 'index': 1})
+
+    def test_a_gallery_cover_of_your_own(self):
+        g = images.gallery_add(self.conn, [self.f['Beach'], self.f['Studio']], name='Jane Doe')
+        card = lambda: images.albums(self.conn, ['Lib'])[0]
+        first = card()['cover_id']                                       # its first album's (Beach)
+        studio = [i['id'] for i in images.album_images(self.conn, self.f['Studio'])]
+        images.gallery_set_cover(self.conn, g['id'], studio[1])
+        self.assertEqual((card()['cover_id'], card()['cover_set']), (studio[1], True))
+        self.assertEqual(images.gallery_of(self.conn, self.f['Studio'])['cover_id'], studio[1])
+        zoo = images.album_images(self.conn, self.f['Zoo'])[0]['id']
+        with self.assertRaises(ValueError):                              # not one of its albums' photos
+            images.gallery_set_cover(self.conn, g['id'], zoo)
+        images.gallery_remove(self.conn, [self.f['Studio']])             # its album left: back to the first album's
+        self.assertEqual((card()['cover_id'], card()['cover_set']), (first, False))
+        images.gallery_add(self.conn, [self.f['Studio']], gallery_id=g['id'])
+        self.assertEqual(card()['cover_id'], studio[1])                  # back in: yours again
+        images.gallery_set_cover(self.conn, g['id'], None)
+        self.assertEqual(card()['cover_id'], first)
+
+    def test_a_folder_moved_on_disk_stays_in_its_gallery(self):
+        g = images.gallery_add(self.conn, [self.f['Beach']], name='Jane Doe')
+        new = os.path.join(self.root, 'Sorted', 'Beach')
+        os.makedirs(os.path.dirname(new))
+        os.rename(self.f['Beach'], new)
+        walk = [os.path.join(d, x) for d, _, fs in os.walk(self.root) for x in fs]
+        self.assertEqual(images.sync(self.conn, 'Lib', [self.root], walk)['moved'], 2)
+        self.assertEqual([a['folder'] for a in images.albums(self.conn, ['Lib'], gallery=g['id'])], [new])
+
+
 if __name__ == '__main__':
     unittest.main()

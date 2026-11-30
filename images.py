@@ -19,7 +19,8 @@ library): kind 'video', played looping with sound in the viewer, its thumbnail o
 
 An album (a folder) has what a scene has, album-wide: a title of your own, cast, site, tags and the other
 list fields (image_album_meta, one row per value), and the videos it goes with (image_album_videos, by
-video_id). Photos themselves have no tags. Width / height are read from the file's header when an album
+video_id). Photos themselves have no tags. Albums can be put in galleries of your own (image_galleries): the album list
+then shows the gallery instead, and opening it shows its albums. Width / height are read from the file's header when an album
 is first opened (fill_sizes), so its grid can show every photo whole.
 
 No FastAPI imports.
@@ -90,6 +91,14 @@ def ensure_schema(conn):
         folder TEXT NOT NULL, video_id TEXT NOT NULL,
         PRIMARY KEY (folder, video_id))''')
     conn.execute('CREATE INDEX IF NOT EXISTS idx_image_album_videos_video ON image_album_videos(video_id)')
+    # galleries: your own groups of albums (in lustr only; nothing moves on disk). An album is in one at most.
+    conn.execute('''CREATE TABLE IF NOT EXISTS image_galleries (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, created_at TEXT DEFAULT CURRENT_TIMESTAMP)''')
+    conn.execute('''CREATE TABLE IF NOT EXISTS image_gallery_albums (
+        folder TEXT PRIMARY KEY, gallery_id INTEGER NOT NULL)''')
+    conn.execute('CREATE INDEX IF NOT EXISTS idx_image_gallery_albums_g ON image_gallery_albums(gallery_id)')
+    if 'cover_id' not in {r[1] for r in conn.execute('PRAGMA table_info(image_galleries)')}:
+        conn.execute('ALTER TABLE image_galleries ADD COLUMN cover_id INTEGER')       # a photo you chose; NULL = its first album's
     conn.commit()
 
 
@@ -248,9 +257,11 @@ def _move_album_data(conn, pairs):
                      'SELECT ?, field, value FROM image_album_meta WHERE folder = ?', (new, old))
         conn.execute('INSERT OR IGNORE INTO image_album_videos (folder, video_id) '
                      'SELECT ?, video_id FROM image_album_videos WHERE folder = ?', (new, old))
+        conn.execute('INSERT OR IGNORE INTO image_gallery_albums (folder, gallery_id) '
+                     'SELECT ?, gallery_id FROM image_gallery_albums WHERE folder = ?', (new, old))
     for old in {o for o, n in pairs if o != n}:
         if not conn.execute('SELECT 1 FROM images WHERE folder = ? LIMIT 1', (old,)).fetchone():
-            for t in ('image_albums', 'image_album_meta', 'image_album_videos'):
+            for t in ('image_albums', 'image_album_meta', 'image_album_videos', 'image_gallery_albums'):
                 conn.execute(f'DELETE FROM {t} WHERE folder = ?', (old,))
 
 
@@ -448,12 +459,24 @@ def _csv(v):
 
 
 def albums(conn, libraries, sort='name', q='', tags=None, tags_exclude=None, sites=None, sites_exclude=None,
-           cast=None, favorites=False, covers=True):
+           cast=None, favorites=False, covers=True, gallery=None):
     """The albums of these libraries, searched (folder, name and every value), filtered like the sidebar
-    filters movies (tags = every list field but site / cast, lowercase; sites; cast) and sorted."""
+    filters movies (tags = every list field but site / cast, lowercase; sites; cast) and sorted.
+    Galleries: gallery=<id> -> just its albums. Otherwise an album in a gallery is shown as the gallery (a card
+    {gallery, name, albums, count ...}, galleries first) - unless you're searching or filtering: then every album
+    that matches, each saying its gallery, and the galleries whose name matches."""
     folders = _folders(conn, libraries)
     if not folders:
         return []
+    member = dict(conn.execute('SELECT folder, gallery_id FROM image_gallery_albums').fetchall())
+    gnames, gcover = {}, {}
+    for gid, gname, cid in conn.execute('SELECT g.id, g.name, i.id FROM image_galleries g LEFT JOIN images i '
+                                        'ON i.id = g.cover_id AND i.deleted_at IS NULL '
+                                        'AND i.folder IN (SELECT folder FROM image_gallery_albums WHERE gallery_id = g.id)'):
+        gnames[gid] = gname
+        if cid:
+            gcover[gid] = cid                                      # still there, and still in one of its albums
+    gallery = int(gallery) if gallery not in (None, '') else None
     extra = {r[0]: (r[1], r[2], r[3]) for r in conn.execute('SELECT folder, favorite, cover_id, title FROM image_albums')}
     meta = album_meta(conn)
     base_count = {}
@@ -464,7 +487,28 @@ def albums(conn, libraries, sort='name', q='', tags=None, tags_exclude=None, sit
     ql = (q or '').strip().lower()
     inc_t, exc_t, inc_s, exc_s, inc_c = _csv(tags), _csv(tags_exclude), _csv(sites), _csv(sites_exclude), _csv(cast)
     tag_fields = _tag_fields()
+    flat = bool(ql or favorites or inc_t or exc_t or inc_s or exc_s or inc_c)       # searching / filtering
+    cards = {}                                                     # gallery id -> its card (its albums in these libraries)
     for f, d in folders.items():
+        g = member.get(f)
+        if g in gnames and gallery is None:
+            c = cards.setdefault(g, {'folder': f'gallery:{g}', 'gallery': g, 'name': gnames[g], 'library': d['library'],
+                                     'count': 0, 'albums': 0, 'newest': 0, 'favorite': False, 'cover_id': None,
+                                     'cast': set(), 'renamed': False, 'first': None})
+            c['count'] += d['count']
+            c['albums'] += 1
+            c['newest'] = max(c['newest'], d['newest'])
+            m = meta.get(f, {})
+            c['cast'] |= set(m.get('cast', []))
+            nm = extra.get(f, (0, None, None))[2] or title(f)
+            if c['first'] is None or _natural(nm) < _natural(c['first'][0]):
+                c['first'] = (nm, f, extra.get(f, (0, None, None))[1])
+    for f, d in folders.items():
+        g = member.get(f) if member.get(f) in gnames else None
+        if gallery is not None and g != gallery:
+            continue
+        if gallery is None and g is not None and not flat:
+            continue                                               # shown as its gallery
         fav, cover, own = extra.get(f, (0, None, None))
         m = meta.get(f, {})
         base = os.path.basename(f)
@@ -485,12 +529,25 @@ def albums(conn, libraries, sort='name', q='', tags=None, tags_exclude=None, sit
                 continue
         out.append({'folder': f, 'name': name, 'library': d['library'], 'count': d['count'], 'newest': d['newest'],
                     'favorite': bool(fav), 'cover_id': cover, 'cast': sorted(m.get('cast', []), key=str.lower) or people,
-                    'renamed': bool(own)})
+                    'renamed': bool(own), 'gallery_name': gnames.get(g) if g else None})
+    shown_cards = []
+    for c in cards.values():
+        if flat and not (ql and ql in c['name'].lower()):
+            continue
+        c['cast'] = sorted(c['cast'], key=str.lower)
+        c['cover_set'] = c['gallery'] in gcover
+        c['cover_id'] = gcover.get(c['gallery']) or c['first'][2]
+        c['cover_from'] = c['first'][1]
+        del c['first']
+        shown_cards.append(c)
     keys = {'newest': lambda a: (-a['newest'], _natural(a['name'])),
             'count': lambda a: (-a['count'], _natural(a['name'])),
             'favorites': lambda a: (not a['favorite'], _natural(a['name'])),
             'cast': lambda a: (not a['cast'], (a['cast'] or [''])[0].lower(), _natural(a['name']))}
-    out.sort(key=keys.get(sort, lambda a: _natural(a['name'])))
+    key = keys.get(sort, lambda a: _natural(a['name']))
+    shown_cards.sort(key=key)
+    out.sort(key=key)
+    out = shown_cards + out                                        # galleries first
     if covers:
         add_covers(conn, out)
     return out
@@ -511,6 +568,8 @@ def listing(conn, libraries, sort='name', q='', page=1, limit=120, **filters):
 def _letter_index(albums_, sort):
     out, seen = [], set()
     for i, a in enumerate(albums_):
+        if a.get('gallery'):
+            continue                                               # galleries come first, out of A-Z order
         text = (a['cast'] or [''])[0] if sort == 'cast' else a['name']
         if not text:
             continue
@@ -549,7 +608,7 @@ def add_covers(conn, out):
             a['cover_id'] = None
             need.append(a)
     firsts = {}
-    folders_needed = [a['folder'] for a in need]
+    folders_needed = [a.get('cover_from') or a['folder'] for a in need]
     for k in range(0, len(folders_needed), 500):
         chunk = folders_needed[k:k + 500]
         for fid, folder, fn in conn.execute(f'SELECT id, folder, filename FROM images WHERE deleted_at IS NULL '
@@ -557,8 +616,9 @@ def add_covers(conn, out):
             if folder not in firsts or _natural(fn) < _natural(firsts[folder][1]):
                 firsts[folder] = (fid, fn)
     for a in out:
-        if not a['cover_id'] and a['folder'] in firsts:
-            a['cover_id'] = firsts[a['folder']][0]
+        src = a.get('cover_from') or a['folder']
+        if not a['cover_id'] and src in firsts:
+            a['cover_id'] = firsts[src][0]
     covers, ids = {}, [a['cover_id'] for a in out if a['cover_id']]
     for k in range(0, len(ids), 500):
         chunk = ids[k:k + 500]
@@ -571,6 +631,97 @@ def add_covers(conn, out):
     for a in out:
         c = covers.get(a['cover_id']) or (0, None, None)
         a['cover_v'], a['cover_w'], a['cover_h'] = c[0], c[1], c[2]
+
+
+# ---------------------------------------------------------------------------
+# galleries: your own groups of albums
+# ---------------------------------------------------------------------------
+def galleries(conn):
+    """[{id, name, albums}] every gallery, by name (albums = how many it has, gone ones included)."""
+    ensure_schema(conn)
+    rows = conn.execute('SELECT g.id, g.name, COUNT(m.folder) FROM image_galleries g '
+                        'LEFT JOIN image_gallery_albums m ON m.gallery_id = g.id GROUP BY g.id').fetchall()
+    return sorted(({'id': r[0], 'name': r[1], 'albums': r[2]} for r in rows), key=lambda g: _natural(g['name']))
+
+
+def _prune_galleries(conn):
+    conn.execute('DELETE FROM image_galleries WHERE id NOT IN (SELECT DISTINCT gallery_id FROM image_gallery_albums)')
+
+
+def gallery_add(conn, folders, gallery_id=None, name=None):
+    """Put these albums in a gallery (out of the one they were in): an existing one, or a new one by name - one you
+    have by that name already (any case) is used. -> the gallery {id, name}"""
+    ensure_schema(conn)
+    folders = [f for f in dict.fromkeys(folders or []) if f]
+    if not folders:
+        raise ValueError('No albums')
+    if gallery_id is not None:
+        row = conn.execute('SELECT id, name FROM image_galleries WHERE id = ?', (int(gallery_id),)).fetchone()
+        if not row:
+            raise ValueError('That gallery is gone')
+    else:
+        name = (name or '').strip()
+        if not name:
+            raise ValueError('Give the gallery a name')
+        row = conn.execute('SELECT id, name FROM image_galleries WHERE name = ? COLLATE NOCASE', (name,)).fetchone()
+        if not row:
+            gid = conn.execute('INSERT INTO image_galleries (name) VALUES (?)', (name,)).lastrowid
+            row = (gid, name)
+    conn.executemany('INSERT OR REPLACE INTO image_gallery_albums (folder, gallery_id) VALUES (?, ?)',
+                     [(f, row[0]) for f in folders])
+    _prune_galleries(conn)
+    conn.commit()
+    return {'id': row[0], 'name': row[1]}
+
+
+def gallery_remove(conn, folders):
+    """These albums out of their gallery, back in the album list. A gallery left empty goes. -> how many"""
+    ensure_schema(conn)
+    n = 0
+    for f in folders or []:
+        n += conn.execute('DELETE FROM image_gallery_albums WHERE folder = ?', (f,)).rowcount
+    _prune_galleries(conn)
+    conn.commit()
+    return n
+
+
+def gallery_of(conn, folder):
+    """The gallery this album is in: {id, name, cover_id} or None."""
+    r = conn.execute('SELECT g.id, g.name, g.cover_id FROM image_gallery_albums m JOIN image_galleries g ON g.id = m.gallery_id '
+                     'WHERE m.folder = ?', (folder,)).fetchone()
+    return {'id': r[0], 'name': r[1], 'cover_id': r[2]} if r else None
+
+
+def gallery_set_cover(conn, gallery_id, image_id=None):
+    """A photo from one of the gallery's albums as its cover; None: back to its first album's cover."""
+    if image_id is not None:
+        ok = conn.execute('SELECT 1 FROM images i JOIN image_gallery_albums m ON m.folder = i.folder '
+                          'WHERE i.id = ? AND m.gallery_id = ? AND i.deleted_at IS NULL', (int(image_id), int(gallery_id))).fetchone()
+        if not ok:
+            raise ValueError("That photo isn't in one of this gallery's albums")
+    n = conn.execute('UPDATE image_galleries SET cover_id = ? WHERE id = ?', (image_id, int(gallery_id))).rowcount
+    conn.commit()
+    return n
+
+
+def gallery_rename(conn, gallery_id, name):
+    name = (name or '').strip()
+    if not name:
+        raise ValueError('Give the gallery a name')
+    other = conn.execute('SELECT id FROM image_galleries WHERE name = ? COLLATE NOCASE AND id != ?', (name, int(gallery_id))).fetchone()
+    if other:
+        raise ValueError(f'You have a gallery called "{name}" already')
+    n = conn.execute('UPDATE image_galleries SET name = ? WHERE id = ?', (name, int(gallery_id))).rowcount
+    conn.commit()
+    return n
+
+
+def gallery_delete(conn, gallery_id):
+    """The gallery goes; its albums go back to the album list (nothing else changes). -> its albums"""
+    n = conn.execute('DELETE FROM image_gallery_albums WHERE gallery_id = ?', (int(gallery_id),)).rowcount
+    conn.execute('DELETE FROM image_galleries WHERE id = ?', (int(gallery_id),))
+    conn.commit()
+    return n
 
 
 def album_images(conn, folder):

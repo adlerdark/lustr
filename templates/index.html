@@ -925,7 +925,9 @@
                        total: 0, letters: [], page: 1, startPage: 1, pageEdit: false, pageInput: 1, sel: {}, selLast: null,
                        menu: { open: false, x: 0, y: 0, a: null, it: null }, hover: null,
                        folder: null, name: '', favorite: false, items: [], meta: {}, videos: [], shown: 300, photoPage: 1,
-                       backScroll: null, skipText: '', info: null },
+                       backScroll: null, skipText: '', info: null,
+                       gallery: null, note: '', albumGallery: null },   // albumGallery: the open album's gallery {id, name, cover_id}          // an open gallery (your own group of albums): {id, name}; note: a passing "done" line
+                imgGal: { open: false, folders: [], list: [], q: '', newName: '', busy: false, msg: '' },   // Move to gallery…
                 imgEdit: { open: false, folders: [], data: {}, orig: {}, common: {}, tab: 'General', busy: false, msg: '',
                            videos: [], sugg: [], q: '', qTimer: null, results: [], searching: false },
                 castAlbums: [],                  // the cast page's Photo albums row
@@ -3152,6 +3154,7 @@
                     else if (this.modals.settings) this.closeSettings();
                     else if (this.activeVideo) this.closeVideo(); // Replaced activeVideo = null
                     else if (this.imgTabActive() && this.img.folder) this.imgBack();     // an album -> the albums
+                    else if (this.imgTabActive() && this.img.gallery) this.imgLeaveGallery();   // a gallery -> all albums
                     else if (this.selectedPaths.size > 0) {
                         this.selectedPaths.clear();
                         this.selectedPaths = new Set();
@@ -7363,7 +7366,7 @@ No metadata is changed.`)) return;
                     if (tab === 'collections') { this.coll.view = null; this.loadCollections().then(later); }
                     if (tab === 'movies') { this.mv.view = null; this.mv.items = []; this.mvSel = {}; this.loadMovies(1).then(later); }
                     if (tab === 'images') {
-                        Object.assign(this.img, { folder: null, items: [], videos: [], meta: {} });
+                        Object.assign(this.img, { folder: null, items: [], videos: [], meta: {}, gallery: null });
                         this.imgClearSel();
                         this.imgLoadAlbums(1).then(later);
                         this.imgFetchFilters();
@@ -15794,7 +15797,7 @@ No metadata is changed.`)) return;
                         let list = [], d;
                         for (let p = from; p <= upto; p++) {
                             const qs = new URLSearchParams(Object.assign({ library: this.currentLibrary, sort: I.sort, q: I.q || '', page: p, limit: this.imgPer() },
-                                                                         this.imgFilterParams()));
+                                                                         this.imgFilterParams(), I.gallery ? { gallery: I.gallery.id } : {}));
                             d = await (await fetch('/api/images/albums?' + qs)).json();
                             if (!d.success) throw new Error(d.error);
                             list = list.concat(d.albums);
@@ -15852,7 +15855,7 @@ No metadata is changed.`)) return;
                 },
 
                 // ----- selecting albums (click opens; Ctrl / Shift-click select, for Edit details) -----
-                get imgSelFolders() { return Object.keys(this.img.sel).filter(k => this.img.sel[k]); },
+                get imgSelFolders() { return Object.keys(this.img.sel).filter(k => this.img.sel[k] && !k.startsWith('gallery:')); },
                 imgClearSel() { this.img.sel = {}; this.img.selLast = null; },
                 imgToggleSel(a, idx) {
                     const sel = { ...this.img.sel };
@@ -15861,11 +15864,12 @@ No metadata is changed.`)) return;
                     this.img.selLast = idx;
                 },
                 imgCardClick(a, idx, ev) {
+                    if (a.gallery) { this.imgOpenGallery(a); return; }
                     if (ev.ctrlKey || ev.metaKey) { this.imgToggleSel(a, idx); return; }
                     if (ev.shiftKey && this.img.selLast !== null) {
                         const [x, y] = [Math.min(this.img.selLast, idx), Math.max(this.img.selLast, idx)];
                         const sel = { ...this.img.sel };
-                        for (const b of this.img.albums.slice(x, y + 1)) sel[b.folder] = true;
+                        for (const b of this.img.albums.slice(x, y + 1)) if (!b.gallery) sel[b.folder] = true;
                         this.img.sel = sel;
                         return;
                     }
@@ -15979,7 +15983,7 @@ No metadata is changed.`)) return;
                         const d = await (await fetch('/api/images/album?folder=' + encodeURIComponent(folder))).json();
                         if (!d.success) throw new Error(d.error);
                         Object.assign(I, { folder, name: d.name, favorite: d.favorite, items: d.images, meta: d.meta || {}, videos: d.videos || [],
-                                           shown: this.imgPhotoPer(), photoPage: 1, msg: '' });
+                                           shown: this.imgPhotoPer(), photoPage: 1, msg: '', albumGallery: d.gallery || null });
                         if (scroller) scroller.scrollTop = 0;
                     } catch (e) { I.msg = 'Could not open the album: ' + e.message; }
                     I.loading = false;
@@ -15997,6 +16001,83 @@ No metadata is changed.`)) return;
                         await this.imgOpen(folder);
                     } finally { this._navHold--; }
                 },
+                // ----- galleries: your own groups of albums (in lustr only; nothing moves on disk) -----
+                imgOpenGallery(a) {
+                    this.navPush();
+                    this.imgClearSel();
+                    Object.assign(this.img, { gallery: { id: a.gallery, name: a.name }, q: '' });
+                    this.imgLoadAlbums(1);
+                },
+                imgLeaveGallery() {
+                    this.navPush();
+                    this.imgClearSel();
+                    this.img.gallery = null;
+                    this.imgLoadAlbums(1);
+                },
+                async imgGalleryMoveOpen(folders) {
+                    const G = this.imgGal;
+                    folders = (folders || []).filter(f => !String(f).startsWith('gallery:'));
+                    if (!folders.length) return;
+                    // a performer every one of these albums has: offered as the new gallery's name
+                    const albums = this.img.albums.filter(a => folders.includes(a.folder));
+                    let common = albums.length ? albums[0].cast.slice() : [];
+                    for (const a of albums.slice(1)) common = common.filter(c => a.cast.includes(c));
+                    Object.assign(G, { open: true, folders, list: [], q: '', newName: common.length === 1 ? common[0] : '', busy: false, msg: '' });
+                    try {
+                        const d = await (await fetch('/api/images/galleries')).json();
+                        if (d.success) G.list = d.galleries;
+                    } catch (e) { G.msg = e.message; }
+                    this.$nextTick(() => document.getElementById('img-gal-new')?.focus());
+                },
+                imgGalleryMatches() {
+                    const q = this.imgGal.q.trim().toLowerCase();
+                    return this.imgGal.list.filter(g => !q || g.name.toLowerCase().includes(q));
+                },
+                async imgGalleryMove(gid = null) {
+                    const G = this.imgGal;
+                    if (G.busy || (gid === null && !G.newName.trim())) return;
+                    G.busy = true;
+                    G.msg = '';
+                    try {
+                        const d = await this.extDbPost('/api/images/galleries/add', gid === null ? { folders: G.folders, name: G.newName.trim() }
+                                                                                                    : { folders: G.folders, gallery_id: gid });
+                        G.open = false;
+                        this.imgClearSel();
+                        this.img.msg = '';
+                        await this.imgLoadAlbums(1);
+                        this.img.note = `${G.folders.length} album${G.folders.length === 1 ? '' : 's'} moved to ${d.gallery.name}`;
+                        clearTimeout(this._imgNoteTimer);
+                        this._imgNoteTimer = setTimeout(() => { this.img.note = ''; }, 5000);
+                    } catch (e) { G.msg = e.message; } finally { G.busy = false; }
+                },
+                async imgGalleryRemove(folders) {
+                    folders = (folders || []).filter(f => !String(f).startsWith('gallery:'));
+                    if (!folders.length) return;
+                    try {
+                        await this.extDbPost('/api/images/galleries/remove', { folders });
+                        this.imgClearSel();
+                        await this.imgLoadAlbums(1);
+                        if (this.img.gallery && !this.img.albums.length) { this.img.gallery = null; await this.imgLoadAlbums(1); }   // it was emptied: gone
+                    } catch (e) { this.img.msg = e.message; }
+                },
+                async imgGalleryRename(g) {
+                    const name = prompt('Gallery name:', g.name);
+                    if (!name || !name.trim() || name.trim() === g.name) return;
+                    try {
+                        await this.extDbPost('/api/images/galleries/rename', { id: g.id, name: name.trim() });
+                        if (this.img.gallery && this.img.gallery.id === g.id) this.img.gallery.name = name.trim();
+                        await this.imgLoadAlbums(1);
+                    } catch (e) { alert(e.message); }
+                },
+                async imgGalleryDelete(g) {
+                    if (!confirm(`Delete the gallery "${g.name}"?\n\nIts albums go back to the album list. Nothing is deleted on disk.`)) return;
+                    try {
+                        await this.extDbPost('/api/images/galleries/delete', { id: g.id });
+                        if (this.img.gallery && this.img.gallery.id === g.id) this.img.gallery = null;
+                        await this.imgLoadAlbums(1);
+                    } catch (e) { alert(e.message); }
+                },
+
                 imgBack() {
                     this.navPush();
                     const I = this.img, y = I.backScroll;
@@ -16102,6 +16183,19 @@ No metadata is changed.`)) return;
                         const card = this.img.albums.find(x => x.folder === this.img.folder);
                         if (card) Object.assign(card, { cover_id: it.id, cover_v: it.mtime });
                         this.img.msg = 'Album cover set.';
+                    } catch (e) { alert('Could not set the cover: ' + e.message); }
+                },
+                // a gallery's cover: a photo from one of its albums (the open album's gallery), or null for its first album's again
+                async imgSetGalleryCover(it, gallery = null) {
+                    const g = gallery || this.img.albumGallery;
+                    if (!g) return;
+                    try {
+                        await this.extDbPost('/api/images/galleries/cover', { id: g.id, image_id: it ? it.id : null });
+                        if (this.img.albumGallery && this.img.albumGallery.id === g.id) this.img.albumGallery.cover_id = it ? it.id : null;
+                        const card = this.img.albums.find(x => x.gallery === g.id);
+                        if (card && it) Object.assign(card, { cover_id: it.id, cover_v: it.mtime, cover_w: it.width, cover_h: it.height, cover_set: true });
+                        else if (card) this.imgLoadAlbums(1, 'keep');                  // the first album's cover again
+                        this.img.msg = it ? `Cover of the gallery ${g.name} set.` : `The gallery ${g.name} shows its first album's cover again.`;
                     } catch (e) { alert('Could not set the cover: ' + e.message); }
                 },
                 async imgRename(a) {
@@ -16359,7 +16453,7 @@ No metadata is changed.`)) return;
                     const el = document.querySelector('.scroller-main');
                     return { view: this.currentView, playlistId: this.currentPlaylist?.id ?? null,
                              library: this.currentLibrary, previousLibrary: this.previousLibrary, folder: this.currentFolder, folderMode: this.folderMode,
-                             tab: this.libraryTab, collId: this.coll.view?.id ?? null, movieId: this.mv.view?.id ?? null, imgFolder: this.img.folder,
+                             tab: this.libraryTab, collId: this.coll.view?.id ?? null, movieId: this.mv.view?.id ?? null, imgFolder: this.img.folder, imgGallery: this.img.gallery,
                              search: this._navQuery, tags: { ...this.activeTags }, excludeTags: { ...(this.excludeTags || {}) },
                              sites: { ...this.activeSites }, excludeSites: { ...(this.excludeSites || {}) }, fav: this.favoritesOnly,
                              lengths: [...this.activeLengthFilters], res: this.resFilter, stars: this.starsFilter, sortField: this.sortField, sortDesc: this.sortDesc, viewMode: this.viewMode,
@@ -16435,6 +16529,7 @@ No metadata is changed.`)) return;
                             if (s.tab !== 'collections' || !s.collId) this.coll.view = null;
                             if (s.tab !== 'movies' || !s.movieId) { this.mv.view = null; this.mv.items = []; }
                             if (s.tab !== 'images' || !s.imgFolder) { this.img.folder = null; this.img.items = []; }
+                            this.img.gallery = s.tab === 'images' ? (s.imgGallery || null) : null;
                             await this.fetchVideos('reset');
                             if (s.library !== 'Home' && !s.search) {
                                 if (s.tab === 'collections') await (s.collId ? this.collLoadItems(s.collId, 1) : this.loadCollections());
@@ -17699,6 +17794,13 @@ No metadata is changed.`)) return;
                     <div x-show="imgTabActive()" class="p-6" :class="jumpBarShown() ? 'pr-10' : ''">
                         <div x-show="!img.folder">
                             <div class="sticky z-10 bg-gray-900 -mx-6 px-6 pt-1 pb-3 mb-3 -mt-2" :style="`top:${tabsH}px`" x-ref="imgToolbar">
+                                <div x-show="img.gallery" class="flex flex-wrap items-center gap-2 text-sm mb-2">
+                                    <button @click="imgLeaveGallery()" class="px-2 py-1 rounded bg-gray-800 hover:bg-gray-700 text-gray-300" title="Back to all albums (Esc)">‹ All albums</button>
+                                    <h2 class="text-lg font-bold truncate max-w-[50vw]" x-text="'▤ ' + (img.gallery?.name || '')"></h2>
+                                    <button @click="imgGalleryRename(img.gallery)" class="px-2 py-1 rounded bg-gray-800 hover:bg-gray-700 text-gray-300 text-xs">Rename…</button>
+                                    <button @click="imgGalleryDelete(img.gallery)" class="px-2 py-1 rounded bg-gray-800 hover:bg-red-800 text-gray-300 text-xs"
+                                            title="Its albums go back to the album list - nothing is deleted on disk">Delete gallery</button>
+                                </div>
                                 <div class="flex flex-wrap items-center gap-2 text-sm">
                                     <input type="search" x-model="img.q" @input="imgSearch()" placeholder="Find an album, cast, tag…"
                                            class="bg-gray-800 border border-gray-600 rounded px-2 py-1.5 w-56">
@@ -17706,12 +17808,15 @@ No metadata is changed.`)) return;
                                         <option value="name">Title</option><option value="cast">Cast</option><option value="count">Most photos</option>
                                         <option value="newest">Newest</option><option value="favorites">Favorites first</option>
                                     </select>
-                                    <span class="text-gray-500" x-text="img.total + ' album' + (img.total === 1 ? '' : 's')"></span>
+                                    <span class="text-gray-500" x-text="img.total + ' album' + (img.total === 1 ? '' : 's') + (img.gallery ? '' : (img.albums.some(a => a.gallery) ? ' and galleries' : ''))"></span>
+                                    <span x-show="img.note" class="text-green-400 text-xs" x-text="img.note"></span>
                                     <span x-show="img.loading" class="text-gray-500">Loading…</span>
                                     <template x-if="imgSelFolders.length">
                                         <div class="flex items-center gap-2 ml-auto">
                                             <span class="text-blue-300" x-text="imgSelFolders.length + ' selected'"></span>
                                             <button @click="imgEditOpen(imgSelFolders)" class="px-3 py-1 rounded bg-blue-600 hover:bg-blue-500 text-white">Edit details…</button>
+                                            <button @click="imgGalleryMoveOpen(imgSelFolders)" class="px-3 py-1 rounded bg-gray-700 hover:bg-gray-600" title="Group them in a gallery of your own (in lustr only)">▤ Move to gallery…</button>
+                                            <button x-show="img.gallery" @click="imgGalleryRemove(imgSelFolders)" class="px-3 py-1 rounded bg-gray-700 hover:bg-gray-600">Take out of gallery</button>
                                             <button @click="imgClearSel()" class="px-2 py-1 rounded bg-gray-700 hover:bg-gray-600">Clear</button>
                                         </div>
                                     </template>
@@ -17738,19 +17843,23 @@ No metadata is changed.`)) return;
                             <div class="flex flex-wrap items-start gap-3">
                                 <template x-for="(a, idx) in img.albums" :key="a.folder">
                                     <div :data-aidx="idx" @click="imgCardClick(a, idx, $event)" @contextmenu.prevent.stop="imgMenuOpen($event, a)" :style="imgCardStyle(a)"
-                                         class="bg-gray-800 rounded-lg border overflow-hidden cursor-pointer group relative select-none" :title="a.folder"
-                                         :class="img.sel[a.folder] ? 'border-blue-500 ring-2 ring-blue-500' : 'border-gray-700 hover:border-blue-500'">
+                                         class="bg-gray-800 rounded-lg border overflow-hidden cursor-pointer group relative select-none"
+                                         :title="a.gallery ? 'Gallery: ' + a.name + ' - ' + a.albums + ' album' + (a.albums === 1 ? '' : 's') : a.folder"
+                                         :class="(img.sel[a.folder] ? 'border-blue-500 ring-2 ring-blue-500' : 'border-gray-700 hover:border-blue-500') + (a.gallery ? ' shadow-[4px_4px_0_0_var(--surface-elevated,#374151),8px_8px_0_0_var(--surface-raised,#1f2937)] mr-2 mb-2' : '')">
                                         <div class="bg-gray-900" :style="'aspect-ratio: ' + imgCoverRatio(a)">
                                             <img x-show="a.cover_id" :src="imgThumb(a.cover_id, a.cover_v)" loading="lazy" class="w-full h-full object-cover"
                                                  @load="if (!a.cover_w && $el.naturalWidth) Object.assign(a, { cover_w: $el.naturalWidth, cover_h: $el.naturalHeight })">
                                         </div>
-                                        <button @click.stop="imgToggleSel(a, idx)" class="absolute top-1 left-1 w-5 h-5 rounded border text-xs leading-none"
+                                        <span x-show="a.gallery" class="absolute top-1 left-1 px-1.5 py-0.5 rounded bg-black/70 text-white text-[11px] font-semibold"
+                                              x-text="'▤ ' + a.albums + ' album' + (a.albums === 1 ? '' : 's')"></span>
+                                        <button x-show="!a.gallery" @click.stop="imgToggleSel(a, idx)" class="absolute top-1 left-1 w-5 h-5 rounded border text-xs leading-none"
                                                 :class="img.sel[a.folder] ? 'bg-blue-600 border-blue-400 text-white' : 'bg-black/40 border-white/50 text-transparent opacity-0 group-hover:opacity-100'"
                                                 title="Select (Ctrl-click / Shift-click)">✓</button>
-                                        <button @click.stop="imgAlbumFav(a)" class="absolute top-1 right-1 text-xl leading-none px-1 rounded bg-black/40"
+                                        <button x-show="!a.gallery" @click.stop="imgAlbumFav(a)" class="absolute top-1 right-1 text-xl leading-none px-1 rounded bg-black/40"
                                                 :class="a.favorite ? 'fav-heart' : 'text-white/60 opacity-0 group-hover:opacity-100'" title="Favorite album">&#9829;</button>
                                         <div class="p-2">
-                                            <div class="text-sm font-bold truncate" x-text="a.name"></div>
+                                            <div class="text-sm font-bold truncate" x-text="(a.gallery ? '▤ ' : '') + a.name"></div>
+                                            <div x-show="a.gallery_name && !img.gallery" class="text-[11px] text-blue-300 truncate" x-text="'in ▤ ' + a.gallery_name"></div>
                                             <div class="text-xs text-gray-400 truncate">
                                                 <span x-text="a.count + ' photo' + (a.count === 1 ? '' : 's')"></span><template x-for="(c, ci) in a.cast.slice(0, 2)" :key="'ac' + c"><span><span x-text="ci ? ', ' : ' · '"></span><button @click.stop="openCastBio(c)" class="hover:text-blue-300 hover:underline" :title="c + ' - their page'" x-text="c"></button></span></template><span x-show="a.cast.length > 2">…</span>
                                             </div>
@@ -17770,7 +17879,8 @@ No metadata is changed.`)) return;
                         <div x-show="img.folder" @contextmenu.prevent="imgMenuOpen($event, imgCurrentAlbum())">
                             <div class="sticky z-10 bg-gray-900 -mx-6 px-6 pt-1 pb-3 mb-3 -mt-2" :style="`top:${tabsH}px`">
                                 <div class="flex flex-wrap items-center gap-3 text-sm">
-                                    <button @click="imgBack()" class="px-2 py-1 rounded bg-gray-800 hover:bg-gray-700 text-gray-300" title="Back to the albums (Esc)">‹ Albums</button>
+                                    <button @click="imgBack()" class="px-2 py-1 rounded bg-gray-800 hover:bg-gray-700 text-gray-300" title="Back to the albums (Esc)"
+                                            x-text="img.gallery ? '‹ ▤ ' + img.gallery.name : '‹ Albums'"></button>
                                     <h2 class="text-lg font-bold truncate max-w-[50vw]" x-text="img.name" :title="img.folder"></h2>
                                     <span class="text-gray-500" x-text="favoritesOnly ? imgList().length + ' of ' + img.items.length + ' photos (♥ favorites only)' : img.items.length + ' photos'"></span>
                                     <button @click="imgAlbumFav(null)" class="text-xl leading-none" :class="img.favorite ? 'text-red-400' : 'text-gray-500 hover:text-red-300'" title="Favorite album">&#9829;</button>
@@ -17825,6 +17935,8 @@ No metadata is changed.`)) return;
                                         <button @click.stop="imgFav(it)" class="absolute top-0.5 right-0.5 text-lg leading-none px-1 rounded bg-black/40"
                                                 :class="it.favorite ? 'fav-heart' : 'text-white/70 opacity-0 group-hover:opacity-100'" title="Favorite">&#9829;</button>
                                         <button @click.stop="imgSetCover(it)" class="absolute bottom-0.5 right-0.5 text-[10px] px-1 rounded bg-black/60 text-white opacity-0 group-hover:opacity-100" title="Use as the album's cover">cover</button>
+                                        <button x-show="img.albumGallery" @click.stop="imgSetGalleryCover(it)" class="absolute bottom-0.5 right-10 text-[10px] px-1 rounded bg-black/60 text-white opacity-0 group-hover:opacity-100"
+                                                :title="'Use as the cover of the gallery ' + (img.albumGallery?.name || '')">▤ cover</button>
                                     </div>
                                 </template>
                                 <div style="flex-grow: 1000000"></div>
@@ -18906,6 +19018,9 @@ No metadata is changed.`)) return;
                 <div class="ml-auto flex items-center gap-1 pointer-events-auto">
                     <button @click="imgFav(ivCur())" class="px-2 py-1 rounded hover:bg-white/10 text-lg leading-none" :class="ivCur()?.favorite ? 'text-red-400' : 'text-gray-300'" title="Favorite (S)">&#9829;</button>
                     <button @click="imgSetCover(ivCur())" class="px-2 py-1 rounded hover:bg-white/10" title="Use as the album's cover">Cover</button>
+                    <button x-show="img.albumGallery" @click="imgSetGalleryCover(ivCur())" class="px-2 py-1 rounded hover:bg-white/10"
+                            :class="img.albumGallery && img.albumGallery.cover_id === ivCur()?.id ? 'text-blue-300' : ''"
+                            :title="'Use as the cover of the gallery ' + (img.albumGallery?.name || '')">▤ Gallery cover</button>
                     <button x-show="ivCur()?.kind === 'video'" @click="const v = document.getElementById('ivVideo'); if (v) { v.paused ? v.play() : v.pause(); iv.paused = v.paused; }"
                             class="px-2 py-1 rounded hover:bg-white/10" title="Play / pause" x-text="iv.paused ? '▶' : '❚❚'"></button>
                     <button x-show="ivCur()?.kind === 'video'" @click="iv.muted = !iv.muted" class="px-2 py-1 rounded hover:bg-white/10" :title="iv.muted ? 'Sound on' : 'Mute'" x-text="iv.muted ? '🔇' : '🔊'"></button>
@@ -18967,12 +19082,25 @@ No metadata is changed.`)) return;
                     <button @click="img.menu.open = false; imgShowInfo({ id: img.menu.it.id })" class="w-full text-left px-3 py-1.5 hover:bg-blue-600">File Info</button>
                     <button @click="img.menu.open = false; imgFav(img.menu.it)" class="w-full text-left px-3 py-1.5 hover:bg-blue-600" x-text="img.menu.it.favorite ? '♡ Remove from favorites' : '♥ Favorite'"></button>
                     <button @click="img.menu.open = false; imgSetCover(img.menu.it)" class="w-full text-left px-3 py-1.5 hover:bg-blue-600">Use as the album's cover</button>
+                    <button x-show="img.albumGallery" @click="img.menu.open = false; imgSetGalleryCover(img.menu.it)" class="w-full text-left px-3 py-1.5 hover:bg-blue-600 truncate"
+                            x-text="'Use as the gallery\'s cover (▤ ' + (img.albumGallery?.name || '') + ')'"></button>
                     <button x-show="img.menu.it.kind !== 'video'" @click="img.menu.open = false; imgCastPhoto(img.menu.it)" class="w-full text-left px-3 py-1.5 hover:bg-blue-600">👤 Set as cast photo…</button>
                     <button x-show="img.menu.it.kind === 'video'" @click="img.menu.open = false; imgToVideo(img.menu.it)" class="w-full text-left px-3 py-1.5 hover:bg-blue-600">🎬 Show in Video library instead</button>
                     <div class="border-t border-gray-700 my-1"></div>
                 </div>
             </template>
-            <template x-if="img.menu.a">
+            <template x-if="img.menu.a && img.menu.a.gallery">
+                <div>
+                    <div class="px-3 py-1 text-xs text-gray-400 truncate" x-text="'Gallery: ' + img.menu.a.name"></div>
+                    <button @click="img.menu.open = false; imgOpenGallery(img.menu.a)" class="w-full text-left px-3 py-1.5 hover:bg-blue-600">Open</button>
+                    <button @click="img.menu.open = false; imgGalleryRename({ id: img.menu.a.gallery, name: img.menu.a.name })" class="w-full text-left px-3 py-1.5 hover:bg-blue-600">Rename…</button>
+                    <button x-show="img.menu.a.cover_set" @click="img.menu.open = false; imgSetGalleryCover(null, { id: img.menu.a.gallery, name: img.menu.a.name })"
+                            class="w-full text-left px-3 py-1.5 hover:bg-blue-600" title="Open one of its albums to pick another photo">Use the first album's cover</button>
+                    <button @click="img.menu.open = false; imgGalleryDelete({ id: img.menu.a.gallery, name: img.menu.a.name })" class="w-full text-left px-3 py-1.5 hover:bg-red-700"
+                            title="Its albums go back to the album list - nothing is deleted on disk">Delete gallery</button>
+                </div>
+            </template>
+            <template x-if="img.menu.a && !img.menu.a.gallery">
                 <div>
                     <div class="px-3 py-1 text-xs text-gray-400 truncate" x-text="imgMenuFolders().length > 1 ? imgMenuFolders().length + ' albums' : 'Album: ' + img.menu.a.name"></div>
                     <button x-show="!img.menu.a.current && imgMenuFolders().length === 1" @click="img.menu.open = false; imgOpen(img.menu.a.folder)" class="w-full text-left px-3 py-1.5 hover:bg-blue-600">Open</button>
@@ -18988,9 +19116,47 @@ No metadata is changed.`)) return;
                             x-text="img.sel[img.menu.a.folder] ? 'Unselect' : 'Select'"></button>
                     <button x-show="!img.menu.a.current && imgSelFolders.length > 1" @click="img.menu.open = false; imgClearSel()" class="w-full text-left px-3 py-1.5 hover:bg-blue-600"
                             x-text="'Clear selection (' + imgSelFolders.length + ')'"></button>
+                    <button @click="img.menu.open = false; imgGalleryMoveOpen(imgMenuFolders())" class="w-full text-left px-3 py-1.5 hover:bg-blue-600"
+                            x-text="'▤ Move to gallery…' + (imgMenuFolders().length > 1 ? ' (' + imgMenuFolders().length + ')' : '')"></button>
+                    <button x-show="img.gallery || img.menu.a.gallery_name" @click="img.menu.open = false; imgGalleryRemove(imgMenuFolders())" class="w-full text-left px-3 py-1.5 hover:bg-blue-600">Take out of the gallery</button>
                     <button x-show="imgMenuFolders().length === 1" @click="img.menu.open = false; imgShowInfo({ folder: img.menu.a.folder })" class="w-full text-left px-3 py-1.5 hover:bg-blue-600">Album File Info</button>
                 </div>
             </template>
+        </div>
+
+        <!-- Images: move albums to a gallery of your own (in lustr only) -->
+        <div x-show="imgGal.open" x-cloak class="fixed inset-0 z-[96] bg-black/70 flex items-center justify-center p-4" @keydown.escape.window.stop="imgGal.open = false">
+            <div class="bg-gray-800 rounded-lg w-full max-w-md p-4 shadow-2xl text-sm space-y-3" @click.outside="imgGal.open = false">
+                <div class="flex items-center gap-2">
+                    <h2 class="font-bold flex-1" x-text="'Move ' + imgGal.folders.length + ' album' + (imgGal.folders.length === 1 ? '' : 's') + ' to a gallery'"></h2>
+                    <button @click="imgGal.open = false" class="text-gray-400 hover:text-white text-xl">✕</button>
+                </div>
+                <p class="text-xs text-gray-400">A gallery groups albums in lustr only - nothing moves on disk. An album is in one gallery at a time.</p>
+                <div>
+                    <div class="text-xs uppercase text-gray-400 mb-1">New gallery</div>
+                    <div class="flex gap-2">
+                        <input id="img-gal-new" type="text" x-model="imgGal.newName" @keydown.enter.prevent="imgGalleryMove(null)" placeholder="Name, e.g. a performer"
+                               class="flex-1 bg-gray-900 border border-gray-600 rounded px-2 py-1.5">
+                        <button @click="imgGalleryMove(null)" :disabled="imgGal.busy || !imgGal.newName.trim()"
+                                class="px-3 py-1.5 rounded bg-blue-600 hover:bg-blue-500 text-white disabled:opacity-40">Create</button>
+                    </div>
+                </div>
+                <div x-show="imgGal.list.length">
+                    <div class="flex items-center gap-2 mb-1">
+                        <span class="text-xs uppercase text-gray-400 flex-1">Or one you have</span>
+                        <input type="search" x-model="imgGal.q" placeholder="Find…" class="w-36 bg-gray-900 border border-gray-600 rounded px-2 py-1 text-xs">
+                    </div>
+                    <div class="max-h-60 overflow-y-auto bg-gray-900 rounded">
+                        <template x-for="g in imgGalleryMatches()" :key="'gal' + g.id">
+                            <button @click="imgGalleryMove(g.id)" :disabled="imgGal.busy" class="w-full text-left px-3 py-2 border-b border-gray-800 hover:bg-gray-700 flex items-center gap-2 disabled:opacity-50">
+                                <span class="flex-1 truncate" x-text="'▤ ' + g.name"></span>
+                                <span class="text-xs text-gray-500" x-text="g.albums + ' album' + (g.albums === 1 ? '' : 's')"></span>
+                            </button>
+                        </template>
+                    </div>
+                </div>
+                <p x-show="imgGal.msg" class="text-xs text-red-400" x-text="imgGal.msg"></p>
+            </div>
         </div>
 
         <!-- Images: which performer a photo becomes the cast photo of -->

@@ -16,6 +16,18 @@ An album can have what a video has: a title, cast, site, tags and the other fiel
 
 The album's performers appear on it. Click one to open their page, which in turn lists their **Photo albums**. The videos you linked appear under **Videos** in the album.
 
+## Galleries
+
+A gallery is your own group of albums, for example all of one performer's sets. It lives in lustr only, and nothing moves on disk.
+
+- **Make one:** select albums (✓ on a card, Ctrl-click or Shift-click), then **▤ Move to gallery…**, or right-click → **▤ Move to gallery…**. Type a name for a new gallery, or pick one you already have. If the albums share a performer, their name is offered.
+- The album list then shows the gallery as one stacked card (galleries come first), and its albums leave the list. Click the gallery to see them. **‹ All albums** or **Esc** takes you back.
+- An album is in one gallery at a time. Moving it to another takes it out of the first.
+- A search or a sidebar filter still finds albums inside galleries (each says which gallery it's in), along with galleries whose name matches.
+- In a gallery, **Take out of gallery** puts albums back in the list. **Rename…** and **Delete gallery** are at the top or on a right-click. Deleting a gallery only ends the grouping: its albums come back to the list, and a gallery left empty disappears.
+- Moving an album's folder on disk keeps it in its gallery.
+- **Gallery cover:** open one of its albums and use **▤ Gallery cover** in the viewer, **▤ cover** on a photo, or right-click a photo → **Use as the gallery's cover**. Otherwise a gallery shows its first album's cover. Right-click the gallery → **Use the first album's cover** goes back to that. If the photo's album leaves the gallery, it goes back to the first album's cover too.
+
 ## Moving and splitting folders
 
 You can reorganise photo folders on disk: rename them, move them to another library's folder, or split an album's subfolders (or its photos) into different folders. After the next scan, lustr recognises the photos by their file names and sizes. They keep their favourites and thumbnails, and each album keeps its title, details, favourite, cover and linked videos.
