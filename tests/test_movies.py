@@ -120,6 +120,18 @@ class MovieBase(Base):
         return self.c.execute('SELECT COUNT(*) FROM movies').fetchone()[0]
 
 
+class SchemaTests(MovieBase):
+    def test_adds_context_json_to_an_older_check_table(self):
+        # an install from before context_json: every table there, so the quick check must not skip the upgrade
+        self.c.execute('DROP TABLE movie_ext_check')
+        self.c.execute('''CREATE TABLE movie_ext_check (movie_id INTEGER PRIMARY KEY, outcome TEXT NOT NULL,
+            detail TEXT, candidates_json TEXT, run_id TEXT, checked_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)''')
+        self.c.commit()
+        movies._schema_ready.clear()
+        movies.ensure_schema(self.c)
+        self.assertIn('context_json', {r[1] for r in self.c.execute('PRAGMA table_info(movie_ext_check)')})
+
+
 class FullMovieTagTests(MovieBase):
     def tagged(self, vid):
         return movies.has_full_movie_tag(self.c, vid)

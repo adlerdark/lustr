@@ -71,7 +71,9 @@ def ensure_schema(conn):
                                        "('movies', 'video_movie', 'idx_video_movie_movie', 'movie_tags', 'movie_ext_check', "
                                        "'ux_movies_name')")}
     cols = {r[1] for r in conn.execute('PRAGMA table_info(movies)')} if 'movies' in have else set()
-    if len(have) == 6 and 'back_cover' in cols:   # already there: no commit (it could split a caller's transaction)
+    ready = len(have) == 6 and 'back_cover' in cols and \
+        'context_json' in {r[1] for r in conn.execute('PRAGMA table_info(movie_ext_check)')}
+    if ready:                                      # already there: no commit (it could split a caller's transaction)
         _schema_ready.add(id(conn))
         return
     conn.commit()
