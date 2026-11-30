@@ -14,7 +14,7 @@ On a performer's page, click **Ext DB**.
 
 1. Pick **StashDB** or **ThePornDB**. lustr searches by their name and aliases; you can type another spelling, or paste a link or ID.
 2. Click a result to see it. **Best match** marks the likeliest one. Double-click it, or select it and link it.
-3. Once linked, the page shows their data from that site, with **View on site ↗**. **Suggest attributes** works out attributes from their data there (ethnicity, nationality, body, tits, ass); tick the ones you want. **Set Cast Photo** can take their photo.
+3. Once linked, the page shows their data from that site, with **View on site ↗**. **Suggest attributes** works out attributes from their data there (ethnicity, nationality, body, tits, ass); tick the ones you want. Below them, **Aliases** lists the names they go by on that site that you don't have yet, none of them ticked. **All new** ticks the names that aren't in your library at all. A name that's already a cast entry of its own says how many videos it has, because adding it merges that entry into this performer, so tick those one at a time. A name that's already someone else's alias can't be added. **Set Cast Photo** can take their photo.
 
 **Gender:** if the linked performer has a different gender there than yours (or you haven't set one), a yellow note says so, with **Change to …** and **Keep …**. Keeping yours means you aren't asked again, unless the site's gender changes. Unknown, non-binary, or "trans" without a direction are left alone. The bulk link results show the same note on each linked performer, and **Change all…** fixes them in one go.
 
@@ -33,7 +33,7 @@ Right-click a video → **🌐 Find scene…**.
    - **Only:** type a performer or a site next to **Only** to search for their scenes and hide everything else. Use it when the video's cast or site is missing or wrong. A site you haven't linked is matched by its name.
 2. Pick the right result (**Best match** marks the likeliest; hover a thumbnail to preview) and click **Link selected**.
 3. **Suggest metadata** shows what the scene could add: title, date, site, performers, tags. Each is ticked or not according to your [tag mappings](tag-mappings.md). Change anything for this video only, add your own values under **Add your own**, then save.
-   - **Billed under another name:** a performer shown as `Real Name (as Other Name)` has **Use:** buttons for both names, with the one your video already has picked. Pick the other one and saving replaces that name in this video's cast (a Male Cast mark moves with it). Other videos aren't changed. **(new)** means that name isn't in your cast yet and will be added.
+   - **Billed under another name:** a performer shown as `Real Name (as Other Name)` has **Use:** buttons for both names, with the one your video already has picked. Pick the other one and saving replaces that name in this video's cast (a Male Cast mark moves with it). Other videos aren't changed. **(new)** means that name isn't in your cast yet and will be added. Tick **also make “…” an alias of “…”** to make it one performer for good: every video with the other name then shows under the one you picked. It's never ticked for you, and if the other name is already a cast entry of its own, a note says it will be merged.
 
 **Fix match** and **Clear link** work as for performers.
 

@@ -2192,6 +2192,37 @@ def build_suggestions(conn, primary, ctx=None):
             'height_cm': m['height']}
 
 
+def alias_candidates(conn, primary, link=None):
+    """The linked record's aliases this performer doesn't have yet, to offer (none ticked). Each says what adding it
+    means here: a name that's already another performer's alias can't be added; a name that's a cast entry of its
+    own (with videos, or aliases) is folded into this performer, its videos then shown under them.
+    -> [{name, alias_of, videos, has_aliases}] (name as your library spells it, if it has it)"""
+    link = link if link is not None else get_link_row(conn, primary)
+    try:
+        raw = json.loads((link or {}).get('ext_aliases') or '[]')
+    except (TypeError, ValueError):
+        raw = []
+    mine = {primary.lower()} | {a.lower() for a in local_names(conn, primary)}
+    out, seen = [], set()
+    for a in raw:
+        a = str(a or '').strip()
+        if not a or a.lower() in mine or a.lower() in seen:
+            continue
+        seen.add(a.lower())
+        al = conn.execute('SELECT alias_name, primary_name FROM cast_aliases WHERE alias_name = ? COLLATE NOCASE '
+                          'ORDER BY alias_name = ? DESC LIMIT 1', (a, a)).fetchone()
+        if al and al[1].lower() == primary.lower():
+            continue
+        v = conn.execute('SELECT value FROM video_cast WHERE value = ? COLLATE NOCASE ORDER BY value = ? DESC LIMIT 1',
+                         (a, a)).fetchone()                         # the exact spelling first
+        name = al[0] if al else (v[0] if v else a)
+        videos = conn.execute('SELECT COUNT(DISTINCT j.video_id) FROM video_cast c JOIN video_cast_junction j ON j.cast_id = c.id '
+                              'WHERE c.value = ?', (name,)).fetchone()[0] if v else 0
+        has = conn.execute('SELECT COUNT(*) FROM cast_aliases WHERE primary_name = ?', (name,)).fetchone()[0]
+        out.append({'name': name, 'alias_of': al[1] if al else None, 'videos': videos, 'has_aliases': has})
+    return out
+
+
 class ApplyBody(BaseModel):
     cast_name: str
     items: list          # [{"field": "tits", "value": "small.tits"}, ...]
@@ -2226,7 +2257,8 @@ def suggest(name: str = Query(...), model=Depends(get_model)):
         ensure_schema()
         conn = _conn()
         primary = resolve_primary(conn, name)
-        return {'success': True, 'cast_name': primary, **build_suggestions(conn, primary)}
+        return {'success': True, 'cast_name': primary, **build_suggestions(conn, primary),
+                'aliases': alias_candidates(conn, primary)}
     except Exception as e:
         return _err(e)
 

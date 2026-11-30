@@ -722,7 +722,7 @@
                 castBioSource: null,             // NEW - track where we opened cast bio from ('library' or 'browser')
                 // External performer DB (ext_db.py) - modal + linked data for the open cast bio
                 extDb: { open: false, mode: 'search', loading: false, busy: '', error: '', message: '', status: null, source: null, query: '', terms: [], results: [], selectedId: null, linked: false, link: null, showLinks: false, thumbT: 1,
-                         suggest: { loading: false, items: [], hints: [], info: '', checked: {} },
+                         suggest: { loading: false, items: [], hints: [], info: '', checked: {}, aliases: [], aliasChecked: {} },
                          genderCheck: null },        // the linked record says another gender: {current, suggested, ext_gender, source_label}
                 // Bulk linker (ext_db.py)
                 extBulk: { open: false, view: 'setup', genders: ['female'], categories: ['pro'], skipChecked: true, tpdbFallback: false, delay: '1', source: null, preview: null, previewLoading: false, status: null, results: [], resultsTab: 'unlinked', error: '', starting: false,
@@ -4376,13 +4376,14 @@
                 // ===== Attribute suggestions (from the linked data + your own tagging) =====
                 async extDbSuggestOpen() {
                     const sg = this.extDb.suggest;
-                    Object.assign(sg, { loading: true, items: [], hints: [], checked: {}, info: '' });
+                    Object.assign(sg, { loading: true, items: [], hints: [], checked: {}, info: '', aliases: [], aliasChecked: {} });
                     Object.assign(this.extDb, { mode: 'suggest', error: '', message: '' });
                     try {
                         const d = await (await fetch(`/api/extdb/suggest?name=${encodeURIComponent(this.castBioData.name)}`)).json();
                         if (!d.success) throw new Error(d.error || 'Could not build suggestions');
                         sg.items = d.items || [];
                         sg.hints = d.hints || [];
+                        sg.aliases = d.aliases || [];                 // none ticked: you choose
                         const checked = {};
                         sg.items.forEach(i => { if (i.pre_tick) checked[i.field + '|' + i.value] = true; });
                         sg.checked = checked;
@@ -4416,10 +4417,62 @@
                     })).filter(g => g.items.length || g.hints.length);
                 },
 
+                // the linked record's aliases (Suggest attributes): none ticked; All / None
+                extDbAliasPicked() { const sg = this.extDb.suggest; return sg.aliases.filter(a => !a.alias_of && sg.aliasChecked[a.name]).map(a => a.name); },
+                extDbAliasSafe(a) { return !a.alias_of && !a.videos && !a.has_aliases; },     // adding it merges nothing
+                extDbAliasAll(on) {                       // All = the new names; one that merges a cast entry you tick yourself
+                    const c = {};
+                    if (on) this.extDb.suggest.aliases.forEach(a => { if (this.extDbAliasSafe(a)) c[a.name] = true; });
+                    this.extDb.suggest.aliasChecked = c;
+                },
+                extDbAliasToggle(a) {
+                    if (a.alias_of) return;
+                    const c = { ...this.extDb.suggest.aliasChecked };
+                    if (c[a.name]) delete c[a.name]; else c[a.name] = true;
+                    this.extDb.suggest.aliasChecked = c;
+                },
+                extDbAliasNote(a, who) {
+                    if (a.alias_of) return `Already an alias of ${a.alias_of} - remove it there first to use it here.`;
+                    const parts = [];
+                    if (a.videos) parts.push(`a cast entry of its own: its ${a.videos} video${a.videos === 1 ? '' : 's'} will show under ${who}`);
+                    if (a.has_aliases) parts.push(`its ${a.has_aliases} alias${a.has_aliases === 1 ? '' : 'es'} become${a.has_aliases === 1 ? 's' : ''} ${who}'s too`);
+                    return parts.length ? 'Merges: ' + parts.join('; ') + '.' : 'Not in your library yet.';
+                },
+                // add aliases to a performer (the cast bio's alias rule: a name with its own entry is folded in) -> {ok, failed}
+                async castAliasesAdd(primary, names) {
+                    const ok = [], failed = [];
+                    for (const n of names) {
+                        try {
+                            const r = await fetch(`/api/cast/${encodeURIComponent(primary)}/aliases`, {
+                                method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ alias_name: n }) });
+                            const d = await r.json().catch(() => ({ success: false, error: `Server error (${r.status})` }));
+                            if (d.success) ok.push(n); else failed.push(`${n} (${d.error || 'failed'})`);
+                        } catch (e) { failed.push(`${n} (${e.message})`); }
+                    }
+                    if (ok.length) this.castList = this.castList.filter(c => !ok.includes(c.name));    // one entry per performer
+                    return { ok, failed };
+                },
                 async extDbSuggestApply() {
                     const items = this.extDb.suggest.items.filter(i => this.extDbSuggestIsChecked(i))
                                                           .map(i => ({ field: i.field, value: i.value }));
-                    if (!items.length) return;
+                    const aliases = this.extDbAliasPicked();
+                    if ((!items.length && !aliases.length) || this.extDb.busy) return;
+                    if (items.length) await this.extDbSuggestApplyAttrs(items);
+                    if (aliases.length && !this.extDb.error) {
+                        const name = this.castBioData.name;
+                        this.extDb.busy = 'aliases';
+                        try {
+                            const r = await this.castAliasesAdd(name, aliases);
+                            const said = items.length ? this.extDb.message + ' · ' : '';
+                            this.extDb.message = said + (r.ok.length ? 'Aliases added: ' + r.ok.join(', ') : '');
+                            if (r.failed.length) this.extDb.error = 'Not added: ' + r.failed.join(', ');
+                            const keep = { open: this.extDb.open, mode: 'linked', message: this.extDb.message, error: this.extDb.error };
+                            await this.loadCastBio(name);                // the bio's aliases and videos
+                            Object.assign(this.extDb, keep);
+                        } finally { this.extDb.busy = ''; }
+                    }
+                },
+                async extDbSuggestApplyAttrs(items) {
                     this.extDb.busy = 'apply';
                     this.extDb.error = '';
                     try {
@@ -4691,7 +4744,7 @@
                     Object.assign(sc, { mode: 'suggest', error: '', message: keepTicks ? sc.message : '' });
                     sg.loading = true;
                     if (sg.fullMoviePath !== sc.path) Object.assign(sg, { fullMovie: null, fullMoviePath: sc.path });   // your choice, per video
-                    if (sg.ownPath !== sc.path) Object.assign(sg, { castSwap: {}, extra: [], edits: {}, genderPick: {}, ownPath: sc.path, ownValue: '', addOpen: null, addText: '' });
+                    if (sg.ownPath !== sc.path) Object.assign(sg, { castSwap: {}, extra: [], edits: {}, genderPick: {}, aliasPick: {}, ownPath: sc.path, ownValue: '', addOpen: null, addText: '' });
                     sg.editing = null;
                     try {
                         const d = await (await fetch('/api/extdb/scene/suggest?path=' + encodeURIComponent(sc.path)
@@ -4983,6 +5036,20 @@
                     it.reason = it.base_reason + (it.replaces ? ` · replaces “${it.replaces}” on this video` : '');
                 },
 
+                // billed-as rows: also make the other name an alias of the one picked (not ticked unless you tick it)
+                extSceneAliasKey(it) { return it.field + '|' + String(it.orig_value === undefined ? it.value : it.orig_value).toLowerCase(); },
+                extSceneAliasOther(it) { const a = it.name_alt; return a ? (it.name_pick === 'billed' ? a.real : a.billed) : ''; },
+                extSceneAliasToggle(it) {
+                    const sg = this.extScene.suggest, k = this.extSceneAliasKey(it), c = { ...(sg.aliasPick || {}) };
+                    if (c[k]) delete c[k]; else c[k] = true;
+                    sg.aliasPick = c;
+                },
+                extSceneAliasSaves() {
+                    const sg = this.extScene.suggest;
+                    return (sg.items || []).filter(i => i.name_alt && (sg.aliasPick || {})[this.extSceneAliasKey(i)])
+                                           .map(i => ({ primary: i.value, alias: this.extSceneAliasOther(i) }));
+                },
+
                 async extScenePickSame(it) {
                     const sg = this.extScene.suggest;
                     const pick = await this.castPickOne(it.value, it.choices);
@@ -5190,8 +5257,9 @@
                     const sc = this.extScene, sg = sc.suggest;
                     const picked = sg.items.filter(i => !i.already_set && this.extSceneSuggestIsChecked(i));
                     const genderSaves = this.extSceneGenderSaves();
+                    const aliasSaves = this.extSceneAliasSaves();
                     const makeWhole = this.extSceneMakesWhole();
-                    if ((!picked.length && !genderSaves.length && sg.fullMovie !== true) || sc.busy) return;
+                    if ((!picked.length && !genderSaves.length && !aliasSaves.length && sg.fullMovie !== true) || sc.busy) return;
                     const updates = {}, addTo = {}, male = [], unmale = [], castAdded = [], tags = [], replaced = [];
                     const lc = v => String(v).toLowerCase();
                     for (const it of picked) {
@@ -5230,11 +5298,19 @@
                         if (tags.length) {
                             try { await this.extDbPost('/api/extdb/scene/tagmap/used', { source: sg.source, tags }); } catch (e) { /* bookkeeping only */ }
                         }
+                        const aliasOk = [], aliasFail = [];        // after the cast is saved, so a new name exists first
+                        for (const a of aliasSaves) {
+                            const r = await this.castAliasesAdd(a.primary, [a.alias]);
+                            if (r.ok.length) aliasOk.push(`${a.alias} → ${a.primary}`); else aliasFail.push(...r.failed);
+                        }
+                        if (aliasOk.length) { sg.aliasPick = {}; sc.castIdx = null; }
                         await this.fetchVideos('none');
                         let msg = picked.length ? `Added ${picked.length} item${picked.length === 1 ? '' : 's'}: ` + picked.map(i => i.replaces ? `${i.value} (instead of ${i.replaces})` : i.value).join(', ') : '';
                         if (makeWhole && sg.fullMovie === true) msg += (msg ? ' · ' : '') + 'marked as the whole movie (full.movie)';
                         if (gOk.length) msg += (msg ? ' · ' : '') + 'gender: ' + gOk.map(s => s.name + ' ' + this.genderLabel(s.gender)).join(', ');
                         if (gFail.length) sc.error = 'Could not save the gender of ' + gFail.map(s => s.name).join(', ');
+                        if (aliasOk.length) msg += (msg ? ' · ' : '') + 'alias: ' + aliasOk.join(', ');
+                        if (aliasFail.length) sc.error = (sc.error ? sc.error + ' · ' : '') + 'Alias not added: ' + aliasFail.join(', ');
                         const withAttrs = castAdded.filter(n => !male.includes(n));
                         if (withAttrs.length && confirm(`Also apply the starred attributes of the added cast to their videos?\n\n${withAttrs.join('\n')}`)) {
                             sc.busy = 'apply-videos';
@@ -25243,6 +25319,13 @@ No metadata is changed.`)) return;
                                                                 + (it.name_alt?.on_video && it.name_alt.on_video.toLowerCase() !== String(it.name_alt?.[w]).toLowerCase() ? ' - replaces “' + it.name_alt.on_video + '” on this video' : '')"
                                                         x-text="(w === 'real' ? '' : 'billed as ') + (it.name_alt?.[w] || '') + (it.name_alt?.[w + '_new'] ? ' (new)' : '')"></button>
                                             </template>
+                                            <span class="w-full sm:w-auto sm:ml-2 flex items-center gap-1 cursor-pointer text-gray-400 hover:text-gray-200" @click="extSceneAliasToggle(it)"
+                                                  title="One performer from now on: every video with that name shows under this one (other videos keep their name)">
+                                                <input type="checkbox" class="rounded pointer-events-none" :checked="!!(extScene.suggest.aliasPick || {})[extSceneAliasKey(it)]">
+                                                <span x-text="'also make “' + extSceneAliasOther(it) + '” an alias of “' + it.value + '”'"></span>
+                                                <span x-show="it.name_alt && !it.name_alt[it.name_pick === 'billed' ? 'real_new' : 'billed_new']" class="text-yellow-300"
+                                                      x-text="'(merges your “' + extSceneAliasOther(it) + '” entry - make sure it\'s the same person)'"></span>
+                                            </span>
                                         </div>
                                         <div x-show="(it.field === 'cast' || it.field === 'male_cast') && extSceneGenderHint(it)"
                                              class="text-xs text-blue-300 mt-0.5" x-text="extSceneGenderHint(it)"></div>
@@ -25368,9 +25451,9 @@ No metadata is changed.`)) return;
                         class="px-3 py-1.5 bg-purple-700 hover:bg-purple-600 rounded text-sm disabled:opacity-40">Suggest metadata</button>
                 <button x-show="extScene.mode === 'suggest'" @click="Object.assign(extScene, { mode: 'linked', error: '', message: '' })" :disabled="!!extScene.busy"
                         class="px-3 py-1.5 bg-gray-700 hover:bg-gray-600 rounded text-sm disabled:opacity-40">Back to linked scene</button>
-                <button x-show="extScene.mode === 'suggest'" @click="extSceneSuggestApply()" :disabled="(!extSceneSuggestCount() && !extSceneGenderSaves().length && extScene.suggest.fullMovie !== true) || !!extScene.busy"
+                <button x-show="extScene.mode === 'suggest'" @click="extSceneSuggestApply()" :disabled="(!extSceneSuggestCount() && !extSceneGenderSaves().length && !extSceneAliasSaves().length && extScene.suggest.fullMovie !== true) || !!extScene.busy"
                         class="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 rounded text-sm disabled:opacity-40"
-                        x-text="extScene.busy === 'apply' ? 'Adding…' : (extScene.busy === 'apply-videos' ? 'Applying attributes…' : (extSceneSuggestCount() ? 'Add selected (' + extSceneSuggestCount() + ')' : (extSceneGenderSaves().length ? 'Save genders (' + extSceneGenderSaves().length + ')' : 'Mark as whole movie')))"></button>
+                        x-text="extScene.busy === 'apply' ? 'Adding…' : (extScene.busy === 'apply-videos' ? 'Applying attributes…' : (extSceneSuggestCount() ? 'Add selected (' + extSceneSuggestCount() + ')' : (extSceneGenderSaves().length ? 'Save genders (' + extSceneGenderSaves().length + ')' : (extSceneAliasSaves().length ? 'Save aliases (' + extSceneAliasSaves().length + ')' : 'Mark as whole movie'))))"></button>
                 <button x-show="extScene.mode === 'linked'" @click="extSceneRefresh()" :disabled="!!extScene.busy"
                         class="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 rounded text-sm disabled:opacity-40"
                         x-text="extScene.busy === 'refresh' ? 'Refreshing…' : 'Refresh'"></button>
@@ -26102,7 +26185,7 @@ No metadata is changed.`)) return;
             <div x-show="extDb.mode === 'suggest'" class="flex-1 overflow-y-auto p-4 space-y-4 text-sm">
                 <p x-show="extDb.suggest.info" class="text-xs text-gray-400" x-text="extDb.suggest.info"></p>
                 <div x-show="extDb.suggest.loading" class="text-center text-gray-400 py-8">Working out suggestions…</div>
-                <div x-show="!extDb.suggest.loading && !extDb.suggest.items.length && !extDb.error" class="text-center text-gray-400 py-8">
+                <div x-show="!extDb.suggest.loading && !extDb.suggest.items.length && !extDb.suggest.aliases.length && !extDb.error" class="text-center text-gray-400 py-8">
                     No suggestions — the linked record doesn't have the measurements or details needed.
                 </div>
                 <template x-for="g in extDbSuggestGroups()" :key="g.field">
@@ -26137,6 +26220,34 @@ No metadata is changed.`)) return;
                         </template>
                     </div>
                 </template>
+                <!-- the linked record's aliases: none ticked -->
+                <div x-show="extDb.suggest.aliases.length">
+                    <div class="flex flex-wrap items-center gap-2 mb-1">
+                        <h3 class="font-semibold">Aliases</h3>
+                        <span class="text-xs text-gray-500" x-text="'on ' + (extDb.link?.source_label || 'the external DB') + ' · not ticked: pick the ones you want'"></span>
+                        <span class="ml-auto flex gap-1 text-xs">
+                            <button type="button" @click="extDbAliasAll(true)" class="px-2 py-0.5 rounded bg-gray-700 hover:bg-gray-600"
+                                    :disabled="!extDb.suggest.aliases.some(a => extDbAliasSafe(a))"
+                                    title="Every name that's new to your library. Names that are cast entries of their own would merge them into this performer - tick those one by one."
+                                    x-text="'All new (' + extDb.suggest.aliases.filter(a => extDbAliasSafe(a)).length + ')'"></button>
+                            <button type="button" @click="extDbAliasAll(false)" class="px-2 py-0.5 rounded bg-gray-700 hover:bg-gray-600">None</button>
+                        </span>
+                    </div>
+                    <div class="bg-gray-900 rounded">
+                        <template x-for="a in extDb.suggest.aliases" :key="'al|' + a.name">
+                            <label class="flex items-start gap-3 px-3 py-2 border-b border-gray-800"
+                                   :class="a.alias_of ? 'opacity-50' : 'cursor-pointer hover:bg-gray-800'">
+                                <input type="checkbox" class="rounded mt-0.5 flex-shrink-0" :disabled="!!a.alias_of"
+                                       :checked="!!extDb.suggest.aliasChecked[a.name]" @change="extDbAliasToggle(a)">
+                                <div class="flex-1 min-w-0">
+                                    <span class="font-medium text-gray-100" x-text="a.name"></span>
+                                    <div class="text-xs mt-0.5" :class="a.alias_of ? 'text-gray-400' : (a.videos || a.has_aliases ? 'text-yellow-300' : 'text-gray-400')"
+                                         x-text="extDbAliasNote(a, castBioData?.name)"></div>
+                                </div>
+                            </label>
+                        </template>
+                    </div>
+                </div>
                 <p x-show="extDb.suggest.items.length" class="text-xs text-gray-500">
                     Pre-ticked = you agreed with that rule at least 75% of the time, or it's a fact from the linked record (nationality; breast type is offered unticked).
                     Nothing is added until you click Add, and nothing you already have is removed.
@@ -26171,9 +26282,9 @@ No metadata is changed.`)) return;
                         class="px-3 py-1.5 bg-purple-700 hover:bg-purple-600 rounded text-sm disabled:opacity-40">Suggest attributes</button>
                 <button x-show="extDb.mode === 'suggest'" @click="Object.assign(extDb, { mode: 'linked', error: '', message: '' })" :disabled="!!extDb.busy"
                         class="px-3 py-1.5 bg-gray-700 hover:bg-gray-600 rounded text-sm disabled:opacity-40">Back</button>
-                <button x-show="extDb.mode === 'suggest'" @click="extDbSuggestApply()" :disabled="!extDbSuggestCount() || !!extDb.busy"
+                <button x-show="extDb.mode === 'suggest'" @click="extDbSuggestApply()" :disabled="(!extDbSuggestCount() && !extDbAliasPicked().length) || !!extDb.busy"
                         class="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 rounded text-sm disabled:opacity-40"
-                        x-text="extDb.busy === 'apply' ? 'Adding…' : ('Add selected (' + extDbSuggestCount() + ')')"></button>
+                        x-text="extDb.busy === 'apply' || extDb.busy === 'aliases' ? 'Adding…' : ('Add selected (' + (extDbSuggestCount() + extDbAliasPicked().length) + ')')"></button>
                 <button x-show="extDb.mode === 'linked'" @click="extDbRefresh()" :disabled="!!extDb.busy"
                         class="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 rounded text-sm disabled:opacity-40"
                         x-text="extDb.busy === 'refresh' ? 'Refreshing…' : 'Refresh'"></button>
