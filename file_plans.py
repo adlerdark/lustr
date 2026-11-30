@@ -578,8 +578,9 @@ def _relabel(conn, vid):
 _FOLLOW = (('clips', 'source_path'), ('chapter_checks', 'path'), ('file_fingerprints', 'path'), ('media_kind', 'path'))
 
 
-def _follow(conn, src, dst):
-    """What's kept per file (clips, fingerprints, chapters read, Images/Videos choice) follows it."""
+def follow_path(conn, src, dst):
+    """A video file now at dst instead of src: what's kept per file (clips, fingerprints, chapters read, Images/Videos
+    choice) follows it. File Cleanup's moves, the scan's own move detection and a File Changes merge all use this."""
     for table, col in _FOLLOW:
         try:
             conn.execute(f'UPDATE OR IGNORE {table} SET {col} = ? WHERE {col} = ?', (dst, src))
@@ -636,7 +637,7 @@ def apply_pending(conn, library_of, on_moved=None):
             conn.execute('UPDATE file_versions SET path = ?, filename = ?, deleted_at = NULL, library = ?, last_seen = CURRENT_TIMESTAMP '
                          'WHERE path = ?', (dst, os.path.basename(dst), library_of(dst), src))
             dm.forget_path(conn, src)
-            _follow(conn, src, dst)
+            follow_path(conn, src, dst)
             _relabel(conn, vid)
             conn.execute('DELETE FROM file_plans WHERE path = ?', (src,))
             done['moved'] += 1

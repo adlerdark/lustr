@@ -2885,6 +2885,8 @@ async def merge_file_change(request: Request, model = Depends(get_model)):
 
     # ── Remove old deleted file_versions row ───────────────────────────────────
     cursor.execute('DELETE FROM file_versions WHERE path = ?', (old_filepath,))
+    import file_plans                                  # clips, fingerprints ... follow the file to its new path
+    file_plans.follow_path(conn, old_filepath, new_filepath)
 
     # ── Refresh technical metadata for new file location ─────────────────────
     from media_handler import MediaHandler

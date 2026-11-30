@@ -111,6 +111,42 @@ class ApiTests(unittest.TestCase):
         rc.ensure_table(c)
         clips.worker.load, clips.worker.save = rc._load, rc._save
 
+    def queued(self):
+        from unittest import mock
+        with mock.patch.object(clips.worker, 'enqueue'):
+            return self.rc.make(self.rc.ClipBody(path=SRC, start=0.5, end=2, format='webm', size=240))['clip']['id']
+
+    def test_a_moved_source_is_found_again(self):
+        """Moved some way that didn't carry the clip along: the same video's file with the same name."""
+        cid = self.queued()
+        c = self.rc._conn()
+        moved = '/elsewhere/test source.mp4'
+        c.execute('UPDATE file_versions SET path = ? WHERE path = ?', (moved, SRC))
+        c.commit()
+        self.assertEqual(self.rc.list_clips(video_id='v1', model=self.rc._model)['clips'][0]['source_now'], moved)
+        self.assertEqual(self.rc._load(cid)[0], moved)                                   # the worker cuts from there...
+        self.assertEqual(self.rc.get_clip(c, cid)['source_path'], moved)                  # ...and remembers it
+
+    def test_a_renamed_source_of_a_one_file_video_or_none(self):
+        cid = self.queued()
+        c = self.rc._conn()
+        c.execute("UPDATE file_versions SET path = '/x/renamed.mp4' WHERE path = ?", (SRC,))
+        c.commit()
+        self.assertEqual(self.rc._load(cid)[0], '/x/renamed.mp4')                         # its only file
+        c.execute("UPDATE clips SET source_path = ? WHERE id = ?", (SRC, cid))
+        c.execute("INSERT INTO file_versions (path, video_id, filename) VALUES ('/x/part2.mp4', 'v1', 'part2.mp4')")
+        c.commit()
+        self.assertEqual(self.rc._load(cid)[0], SRC)            # two files, neither its name: no guessing (times are per file)
+        self.assertIn(self.rc.list_clips(video_id='v1', model=self.rc._model)['clips'][0]['source_now'],
+                      ('/x/renamed.mp4', '/x/part2.mp4'))                 # ▶ source just opens the video: its main file
+
+    def test_follow_path_carries_the_clip(self):
+        import file_plans
+        cid = self.queued()
+        c = self.rc._conn()
+        file_plans.follow_path(c, SRC, '/new/place.mp4')
+        self.assertEqual(self.rc.get_clip(c, cid)['source_path'], '/new/place.mp4')
+
     def test_make_list_delete(self):
         from unittest import mock
         with mock.patch.object(clips.worker, 'enqueue'):         # run the job here, not in the background thread

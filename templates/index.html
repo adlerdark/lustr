@@ -14428,7 +14428,8 @@ No metadata is changed.`)) return;
                 clipSource(c) {
                     this.clipsClose();
                     this.modals.fileInfo = false;
-                    this.openPlayer({ path: c.source_path, title: c.video_title, video_id: c.video_id, cast: c.cast }, c.start);
+                    if (!c.source_now) { alert('The video this clip came from is no longer in your library.'); return; }
+                    this.openPlayer({ path: c.source_now, title: c.video_title, video_id: c.video_id, cast: c.cast }, c.start);
                 },
                 async infoClipsLoad() {
                     this.infoClips = [];

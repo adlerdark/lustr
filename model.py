@@ -658,6 +658,8 @@ class LibraryModel:
                                         )
                                         rows_updated = cursor.rowcount
                                         dm.forget_path(conn, old_path)
+                                        import file_plans                  # clips, fingerprints ... follow the file
+                                        file_plans.follow_path(conn, old_path, full_path)
                                         _log.debug(f"[Move Detection] Updated {rows_updated} rows in file_versions")
                                         
                                         # Refresh technical metadata

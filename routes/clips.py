@@ -70,11 +70,33 @@ def get_clip(conn, clip_id):
     return _row(r) if r else None
 
 
+def current_source(conn, video_id, path, strict=False):
+    """The file a clip comes from now: its own while that's in the library; else (moved some way that didn't carry the
+    clip along) the same video's file with the same name, else the video's main file. strict (cutting the clip: its
+    times are in that file): the main file only when the video has just the one. -> path or None"""
+    if path and conn.execute('SELECT 1 FROM file_versions WHERE path = ? AND deleted_at IS NULL', (path,)).fetchone():
+        return path
+    rows = conn.execute('SELECT path, is_preferred FROM file_versions WHERE video_id = ? AND deleted_at IS NULL '
+                        'ORDER BY is_preferred DESC, path', (video_id,)).fetchall()
+    name = os.path.basename(path or '')
+    same = [r[0] for r in rows if os.path.basename(r[0]) == name]
+    if same:
+        return same[0]
+    if strict and len(rows) != 1:
+        return None
+    return rows[0][0] if rows else None
+
+
 def _load(clip_id):
-    c = get_clip(_conn(), clip_id)
+    conn = _conn()
+    c = get_clip(conn, clip_id)
     if not c:
         raise ValueError('Clip not found')
-    return c['source_path'], json.loads(c['options'] or '{}')
+    src = current_source(conn, c['video_id'], c['source_path'], strict=True)
+    if src and src != c['source_path']:                       # moved: remember where it is now
+        conn.execute('UPDATE clips SET source_path = ? WHERE id = ?', (src, clip_id))
+        conn.commit()
+    return src or c['source_path'], json.loads(c['options'] or '{}')
 
 
 def _save(clip_id, **fields):
@@ -178,6 +200,7 @@ def list_clips(video_id: Optional[str] = None, path: Optional[str] = None, cast:
         for r in rows:
             r['cast'] = sorted(cast_of.get(r['video_id'], []), key=str.lower)
             r['video_title'] = titles.get(r['video_id'])
+            r['source_now'] = current_source(conn, r['video_id'], r['source_path'])      # ▶ source: where it is now
         return {'success': True, 'clips': rows, 'total': total, 'status': clips.worker.status()}
     except Exception as e:
         return _err(e)
