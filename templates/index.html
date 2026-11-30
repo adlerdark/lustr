@@ -722,7 +722,8 @@
                 castBioSource: null,             // NEW - track where we opened cast bio from ('library' or 'browser')
                 // External performer DB (ext_db.py) - modal + linked data for the open cast bio
                 extDb: { open: false, mode: 'search', loading: false, busy: '', error: '', message: '', status: null, source: null, query: '', terms: [], results: [], selectedId: null, linked: false, link: null, showLinks: false, thumbT: 1,
-                         suggest: { loading: false, items: [], hints: [], info: '', checked: {} } },
+                         suggest: { loading: false, items: [], hints: [], info: '', checked: {} },
+                         genderCheck: null },        // the linked record says another gender: {current, suggested, ext_gender, source_label}
                 // Bulk linker (ext_db.py)
                 extBulk: { open: false, view: 'setup', genders: ['female'], categories: ['pro'], skipChecked: true, tpdbFallback: false, delay: '1', source: null, preview: null, previewLoading: false, status: null, results: [], resultsTab: 'unlinked', error: '', starting: false,
                            selection: null,      // array of cast names picked in the browser (overrides gender/category)
@@ -4107,12 +4108,14 @@
                 async extDbLoadLink(name) {
                     this.extDb.linked = false;
                     this.extDb.link = null;
+                    this.extDb.genderCheck = null;
                     try {
                         const res = await fetch(`/api/extdb/cast?name=${encodeURIComponent(name)}`);
                         const data = await res.json();
                         if (data.success && this.currentCastMember === name) {
                             this.extDb.linked = !!data.linked;
                             this.extDb.link = data.link;
+                            this.extDb.genderCheck = data.gender_check || null;
                             this.extDb.thumbT = Date.now();
                         }
                     } catch (e) {
@@ -4198,16 +4201,54 @@
                         const d = await this.extDbPost('/api/extdb/link', {
                             cast_name: this.castBioData.name, ext_id: sel.ext_id, source: this.extDb.source
                         });
-                        Object.assign(this.extDb, { link: d.link, linked: true, thumbT: Date.now(), mode: 'linked' });
+                        Object.assign(this.extDb, { link: d.link, linked: true, thumbT: Date.now(), mode: 'linked', genderCheck: d.gender_check || null });
                         this.castListUpdate(this.castBioData.name, { ext_linked: true });
                         this.extDb.message = (d.merged_from
                             ? 'Linked. (That record had been merged into a newer one, which was used.)'
-                            : 'Linked.') + ' Try "Suggest attributes" to fill in tags from this data.';
+                            : 'Linked.') + (d.gender_check ? ' The gender there is different - see below.' : ' Try "Suggest attributes" to fill in tags from this data.');
                     } catch (e) {
                         this.extDb.error = e.message;
                     } finally {
                         this.extDb.busy = '';
                     }
+                },
+
+                // the linked record says another gender: take it, or keep yours (asked again only if the record changes)
+                genderCheckText(name, g) {
+                    if (!g) return '';
+                    return `${g.source_label} lists ${name} as ${this.genderLabel(g.suggested)}; `
+                         + (g.current ? `you have ${this.genderLabel(g.current)}.` : 'you have no gender set.');
+                },
+                async genderCheckApply(name, g) {
+                    if (!(await this.setCastGender(name, g.suggested, true))) throw new Error('Could not save the gender of ' + name);
+                },
+                async genderCheckKeep(name) { await this.extDbPost('/api/extdb/gender-keep', { cast_name: name }); },
+                async extDbGenderFix(keep = false) {
+                    const name = this.castBioData?.name, g = this.extDb.genderCheck;
+                    if (!name || !g) return;
+                    this.extDb.error = '';
+                    try {
+                        if (keep) await this.genderCheckKeep(name); else await this.genderCheckApply(name, g);
+                        this.extDb.genderCheck = null;
+                        this.extDb.message = keep ? `Kept ${g.current ? this.genderLabel(g.current) : 'no gender'} for ${name}.`
+                                                  : `${name} is now ${this.genderLabel(g.suggested)}.`;
+                    } catch (e) { this.extDb.error = e.message; }
+                },
+                async extBulkGenderFix(r, keep = false) {
+                    const g = r.gender_check;
+                    if (!g) return;
+                    this.extBulk.error = '';
+                    try {
+                        if (keep) await this.genderCheckKeep(r.cast_name); else await this.genderCheckApply(r.cast_name, g);
+                        r.gender_check = null;
+                    } catch (e) { this.extBulk.error = e.message; }
+                },
+                extBulkGenderRows() { return (this.extBulk.results || []).filter(r => r.gender_check); },
+                async extBulkGenderFixAll() {
+                    const rows = this.extBulkGenderRows();
+                    if (!rows.length || !confirm(`Change the gender of ${rows.length} linked performer${rows.length === 1 ? '' : 's'} to what the database says?\n\n`
+                                                 + rows.map(r => `${r.cast_name}: ${r.gender_check.current ? this.genderLabel(r.gender_check.current) : 'not set'} → ${this.genderLabel(r.gender_check.suggested)}`).join('\n'))) return;
+                    for (const r of rows) await this.extBulkGenderFix(r);
                 },
 
                 async extDbRefresh() {
@@ -4216,7 +4257,7 @@
                     this.extDb.message = '';
                     try {
                         const d = await this.extDbPost('/api/extdb/refresh', { cast_name: this.castBioData.name });
-                        Object.assign(this.extDb, { link: d.link, linked: true, thumbT: Date.now() });
+                        Object.assign(this.extDb, { link: d.link, linked: true, thumbT: Date.now(), genderCheck: d.gender_check || null });
                         const changed = (d.changed_fields || []).map(f => f.replace(/^ext_/, '').replace(/_/g, ' '));
                         this.extDb.message = changed.length ? `Updated: ${changed.join(', ')}` : 'Already up to date.';
                         if (d.merged_from) this.extDb.message += ' (Record had been merged; link now points to the newer one.)';
@@ -4234,7 +4275,7 @@
                     this.extDb.error = '';
                     try {
                         await this.extDbPost('/api/extdb/clear', { cast_name: this.castBioData.name });
-                        Object.assign(this.extDb, { linked: false, link: null, open: false, message: '' });
+                        Object.assign(this.extDb, { linked: false, link: null, open: false, message: '', genderCheck: null });
                         this.castListUpdate(this.castBioData.name, { ext_linked: false });
                     } catch (e) {
                         this.extDb.error = e.message;
@@ -6241,7 +6282,7 @@ No metadata is changed.`)) return;
                         });
                         const label = sel.name + (sel.disambiguation ? ` (${sel.disambiguation})` : '');
                         const row = this.extBulk.results.find(x => x.cast_name === rv.name);
-                        if (row) Object.assign(row, { outcome: 'linked', outcome_label: 'Linked',
+                        if (row) Object.assign(row, { outcome: 'linked', outcome_label: 'Linked', gender_check: d.gender_check || null,
                                                       detail: 'Linked manually: ' + label + (d.photo_added ? ' + photo' : '') });
                         this.castListUpdate(rv.name, d.photo_added
                             ? { ext_linked: true, has_photo: true, photo_source: 'external' } : { ext_linked: true });
@@ -25772,6 +25813,10 @@ No metadata is changed.`)) return;
                                 x-text="tab[1] + ' (' + (tab[0] === 'all' ? extBulk.results.length : extBulk.results.filter(x => (x.outcome === 'linked') === (tab[0] === 'linked')).length) + ')'"></button>
                     </template>
                 </div>
+                <div x-show="extBulkGenderRows().length" class="flex flex-wrap items-center gap-2 text-xs rounded bg-yellow-900/30 border border-yellow-700/60 px-2 py-1.5">
+                    <span class="flex-1 text-yellow-100" x-text="'⚠ ' + extBulkGenderRows().length + ' linked performer' + (extBulkGenderRows().length === 1 ? ' has' : 's have') + ' another gender in the database (Linked tab).'"></span>
+                    <button @click="extBulkGenderFixAll()" class="px-2 py-0.5 rounded bg-blue-600 hover:bg-blue-500 text-white">Change all…</button>
+                </div>
                 <div x-show="extBulk.results.length" x-ref="extBulkResultsList" class="bg-gray-900 rounded max-h-80 overflow-y-auto">
                     <template x-for="r in extBulkFilteredResults()" :key="r.cast_name">
                         <div class="px-3 py-1 flex items-center gap-2 text-xs border-b border-gray-800"
@@ -25784,6 +25829,13 @@ No metadata is changed.`)) return;
                             <span x-show="r.outcome !== 'linked'" class="text-blue-400 flex-shrink-0">Review</span>
                             <button @click.stop="extBulkOpenCast(r.cast_name)" class="text-gray-400 hover:text-white flex-shrink-0"
                                     :title="'Open ' + r.cast_name + '\'s profile'">Profile</button>
+                        </div>
+                        <div x-show="r.gender_check" class="px-3 pb-1.5 -mt-0.5 flex flex-wrap items-center gap-2 text-xs border-b border-gray-800 bg-yellow-900/20">
+                            <span class="flex-1 min-w-0 text-yellow-200" x-text="'⚠ ' + genderCheckText(r.cast_name, r.gender_check)"></span>
+                            <button @click.stop="extBulkGenderFix(r)" class="px-1.5 py-0.5 rounded bg-blue-600 hover:bg-blue-500 text-white"
+                                    x-text="'Change to ' + genderLabel(r.gender_check?.suggested)"></button>
+                            <button @click.stop="extBulkGenderFix(r, true)" class="px-1.5 py-0.5 rounded bg-gray-700 hover:bg-gray-600"
+                                    title="Don't ask again (unless the database's gender changes)">Keep mine</button>
                         </div>
                     </template>
                 </div>
@@ -26042,6 +26094,16 @@ No metadata is changed.`)) return;
                     Pre-ticked = you agreed with that rule at least 75% of the time, or it's a fact from the linked record (nationality; breast type is offered unticked).
                     Nothing is added until you click Add, and nothing you already have is removed.
                 </p>
+            </div>
+
+            <!-- the linked record says another gender -->
+            <div x-show="extDb.linked && extDb.genderCheck" class="px-4 py-2 border-t border-yellow-700/60 bg-yellow-900/30 flex flex-wrap items-center gap-2 text-sm">
+                <span class="flex-1 min-w-0 text-yellow-100" x-text="'⚠ ' + genderCheckText(castBioData?.name, extDb.genderCheck)"></span>
+                <button @click="extDbGenderFix()" class="px-2 py-1 rounded bg-blue-600 hover:bg-blue-500 text-white text-xs"
+                        x-text="'Change to ' + genderLabel(extDb.genderCheck?.suggested)"></button>
+                <button @click="extDbGenderFix(true)" class="px-2 py-1 rounded bg-gray-700 hover:bg-gray-600 text-xs"
+                        title="Don't ask again (unless the database's gender changes)"
+                        x-text="'Keep ' + (extDb.genderCheck?.current ? genderLabel(extDb.genderCheck.current) : 'not set')"></button>
             </div>
 
             <!-- Footer -->

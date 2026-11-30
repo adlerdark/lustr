@@ -289,6 +289,8 @@ hr { border-color: var(--border-default) !important; }
 .text-red-500 { color: var(--danger-light) !important; }
 .text-sky-300 { color: var(--info-softer) !important; }
 .text-sky-400 { color: var(--info-soft) !important; }
+.text-yellow-100 { color: var(--warning-faintest) !important; }
+.text-yellow-200 { color: var(--warning-faint) !important; }
 .text-yellow-300 { color: var(--warning-softer) !important; }
 .text-yellow-400 { color: var(--warning-soft) !important; }
 .text-yellow-500 { color: var(--warning-light) !important; }

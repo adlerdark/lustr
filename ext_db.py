@@ -23,6 +23,7 @@ API keys come from environment variables (see compose.yml / .env):
 import io
 import json
 import os
+import sqlite3
 import logging
 import re
 import threading
@@ -183,6 +184,13 @@ def ensure_schema():
         PRIMARY KEY (cast_name, ext_source)
         )''')
     conn.execute('CREATE INDEX IF NOT EXISTS idx_cast_ext_bulk_run ON cast_ext_bulk_log(run_id)')
+    # "Keep mine": you kept your gender although the linked record says another (its value then, so a change asks again)
+    conn.execute('''
+        CREATE TABLE IF NOT EXISTS cast_gender_kept (
+        cast_name TEXT PRIMARY KEY,
+        ext_gender TEXT NOT NULL,
+        kept_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )''')
     # Sites -> external studios. One row per site *group*: variants like
     # 'example.studio' / 'examplestudio' / 'Examplestudio' share the same site_key.
     conn.execute('''
@@ -350,6 +358,29 @@ def local_gender(conn, primary):
         return row[0] if row else None
     except Exception:
         return None
+
+
+def gender_check(conn, primary, link=None):
+    """The linked record says another gender than yours (or yours isn't set): what it says, to offer the change.
+    None when they agree, the record has none we can use (unknown, non-binary, 'trans' alone), or you chose
+    "Keep mine" for that same value. -> {current, suggested, ext_gender, source_label} or None"""
+    link = link if link is not None else get_link_row(conn, primary)
+    if not link:
+        return None
+    ext = gender_from_external(link.get('ext_gender'))
+    if not ext:
+        return None
+    cur = local_gender(conn, primary)
+    if cur == ext:
+        return None
+    try:
+        kept = conn.execute('SELECT ext_gender FROM cast_gender_kept WHERE cast_name = ?', (primary,)).fetchone()
+    except sqlite3.OperationalError:
+        kept = None
+    if kept and kept[0] == ext:
+        return None
+    return {'current': cur, 'suggested': ext, 'ext_gender': _pretty(link.get('ext_gender')),
+            'source_label': SOURCES.get(link.get('ext_source'), {}).get('label', 'the external DB')}
 
 
 def get_link_row(conn, primary):
@@ -1020,7 +1051,7 @@ def get_cast_link(name: str = Query(...), model=Depends(get_model)):
         primary = resolve_primary(conn, name)
         row = get_link_row(conn, primary)
         return {'success': True, 'cast_name': primary, 'linked': bool(row),
-                'link': row_to_public(row)}
+                'link': row_to_public(row), 'gender_check': gender_check(conn, primary, row) if row else None}
     except Exception as e:
         return _err(e)
 
@@ -1190,7 +1221,7 @@ def link(body: LinkBody, model=Depends(get_model)):
         return {'success': True, 'cast_name': primary, 'merged_from': merged_from,
                 'photo_added': photo_added,
                 'also_linked_to': linked_elsewhere(conn, source, p['id'], exclude=primary),
-                'link': row_to_public(get_link_row(conn, primary))}
+                'link': row_to_public(get_link_row(conn, primary)), 'gender_check': gender_check(conn, primary)}
     except Exception as e:
         return _err(e)
 
@@ -1208,7 +1239,8 @@ def refresh(body: NameBody, model=Depends(get_model)):
         p, merged_from = find_performer(row['ext_source'], row['ext_id'])
         changed = _store(conn, primary, row['ext_source'], p)
         return {'success': True, 'cast_name': primary, 'merged_from': merged_from,
-                'changed_fields': changed, 'link': row_to_public(get_link_row(conn, primary))}
+                'changed_fields': changed, 'link': row_to_public(get_link_row(conn, primary)),
+                'gender_check': gender_check(conn, primary)}
     except Exception as e:
         return _err(e)
 
@@ -1226,6 +1258,24 @@ def clear(body: NameBody, model=Depends(get_model)):
         if old:
             _bulk_log_update(conn, primary, old['ext_source'], 'cleared', 'Link cleared by user', None)
         return {'success': True, 'cast_name': primary, 'removed': cur.rowcount > 0}
+    except Exception as e:
+        return _err(e)
+
+
+@router.post('/gender-keep')
+def gender_keep(body: NameBody, model=Depends(get_model)):
+    """Keep your gender for this performer although the linked record says another; asked again only if that changes."""
+    try:
+        ensure_schema()
+        conn = _conn()
+        primary = resolve_primary(conn, body.cast_name)
+        row = get_link_row(conn, primary)
+        if not row or not row.get('ext_gender'):
+            return _err('Not linked, or the linked record has no gender')
+        conn.execute('INSERT OR REPLACE INTO cast_gender_kept (cast_name, ext_gender) VALUES (?, ?)',
+                     (primary, gender_from_external(row['ext_gender']) or row['ext_gender']))
+        conn.commit()
+        return {'success': True, 'cast_name': primary}
     except Exception as e:
         return _err(e)
 
@@ -1754,7 +1804,8 @@ def bulk_results(run_id: Optional[str] = None, model=Depends(get_model)):
                             'WHERE run_id = ? ORDER BY checked_at, cast_name', (run_id,)).fetchall()
         return {'success': True, 'run_id': run_id, 'outcome_labels': BULK_OUTCOMES,
                 'results': [{'cast_name': r[0], 'outcome': r[1], 'outcome_label': BULK_OUTCOMES.get(r[1], r[1]),
-                             'detail': r[2], 'ext_id': r[3], 'checked_at': r[4]} for r in rows]}
+                             'detail': r[2], 'ext_id': r[3], 'checked_at': r[4],
+                             'gender_check': gender_check(conn, r[0]) if r[1] == 'linked' else None} for r in rows]}
     except Exception as e:
         return _err(e)
 

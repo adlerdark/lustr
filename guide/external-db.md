@@ -16,6 +16,8 @@ On a performer's page, click **Ext DB**.
 2. Click a result to see it. **Best match** marks the likeliest one. Double-click it, or select it and link it.
 3. Once linked, the page shows their data from that site, with **View on site ↗**. **Suggest attributes** works out attributes from their data there (ethnicity, nationality, body, tits, ass); tick the ones you want. **Set Cast Photo** can take their photo.
 
+**Gender:** if the linked performer has a different gender there than yours (or you haven't set one), a yellow note says so, with **Change to …** and **Keep …**. Keeping yours means you aren't asked again, unless the site's gender changes. Unknown, non-binary, or "trans" without a direction are left alone. The bulk link results show the same note on each linked performer, and **Change all…** fixes them in one go.
+
 **Fix match** links someone else instead, and **Clear link** removes the link.
 
 For many performers at once, use **🌐 Bulk link…** in the cast browser. Sure matches are linked and the rest are kept for review. **✨ Bulk suggest…** then goes through attribute suggestions for many linked performers.
