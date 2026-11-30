@@ -15,6 +15,14 @@ An album can have what a video has: a title, cast, site, tags and the other fiel
 
 The album's performers appear on it. Click one to open their page, which in turn lists their **Photo albums**. The videos you linked appear under **Videos** in the album.
 
+## Moving and splitting folders
+
+You can reorganise photo folders on disk: rename them, move them to another library's folder, or split an album's subfolders (or its photos) into different folders. After the next scan, lustr recognises the photos by their file names and sizes. They keep their favourites and thumbnails, and each album keeps its title, details, favourite, cover and linked videos.
+
+- If the photos of one album end up in several folders, each new folder gets a copy of the album's details. The old folder keeps them until no photos are left there.
+- A copy, where the old files are still in place, counts as new photos.
+- Moving a folder in one library's settings to another library also moves its photos to that library's Images tab. When one library's folder sits inside another's, its photos belong to the inner one, just like videos.
+
 ## The viewer
 
 Click a photo to view it.

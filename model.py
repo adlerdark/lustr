@@ -835,8 +835,12 @@ class LibraryModel:
                                 paths.append(p)
             for lib, (roots, paths) in per_lib.items():
                 n = images.sync(conn, lib, roots, paths)
-                if n['added'] or n['removed'] or n['restored']:
-                    print(f"[images] {lib}: {n['added']} new, {n['removed']} gone, {n['restored']} back")
+                if n['added'] or n['removed'] or n['restored'] or n['moved']:
+                    print(f"[images] {lib}: {n['added']} new, {n['removed']} gone, {n['restored']} back, {n['moved']} moved")
+            # a photo's library: the most specific library folder it's in (one library's folder can sit inside another's)
+            n = images.relabel(conn, self.db._library_roots())
+            if n:
+                print(f"[images] {n} photos now in another library")
         except Exception as e:
             print(f"[images] scan: {e}")
 

@@ -2191,6 +2191,11 @@ class Database:
         if changed:
             conn.executemany('UPDATE file_versions SET library = ? WHERE path = ?', changed)
         conn.commit()
+        try:                                                     # the Images tab's photos too
+            import images
+            images.relabel(conn, roots)
+        except Exception as e:
+            print(f"[images] relabel: {e}")
         for (vid,) in conn.execute('SELECT video_id FROM file_versions WHERE is_preferred = 1 AND deleted_at IS NULL '
                                    'GROUP BY video_id HAVING COUNT(*) > 1').fetchall():
             self.auto_set_preferred(vid)            # two primary files: two cards for one video

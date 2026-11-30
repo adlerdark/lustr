@@ -3,7 +3,10 @@
 Images in your library folders: an Images tab per library, albums by folder, a viewer.
 
 The library scan (model.scan_library) hands over every image file it walked past; sync() keeps the
-`images` table in step (new / gone / back). Folders named like screenshot folders (skip_folders,
+`images` table in step (new / gone / back / moved). A photo that turns up somewhere else - a folder moved,
+or split into other folders or libraries - is the same photo (its row, id, favorite and thumbnail), and its
+album's data goes with it (_find_moves, _move_album_data). Its library is the most specific library
+folder it's in, like a video's (relabel). Folders named like screenshot folders (skip_folders,
 Settings -> Browsing) are left out when listing, so changing that list shows at once.
 Thumbnails are made on first view (Pillow) and kept in CACHE_DIR/images.
 
@@ -25,6 +28,7 @@ import io
 import json
 import os
 import re
+import sqlite3
 import threading
 import zipfile
 from collections import Counter
@@ -66,6 +70,8 @@ def ensure_schema(conn):
             conn.execute(f'ALTER TABLE images ADD COLUMN {col} TEXT')
     conn.execute('CREATE INDEX IF NOT EXISTS idx_images_lib_folder ON images(library, folder)')
     conn.execute('CREATE INDEX IF NOT EXISTS idx_images_deleted ON images(deleted_at)')
+    if {'filename', 'size'} <= have:
+        conn.execute('CREATE INDEX IF NOT EXISTS idx_images_name_size ON images(filename, size)')   # finding a moved photo
     conn.execute('''CREATE TABLE IF NOT EXISTS image_albums (
         folder TEXT PRIMARY KEY,
         favorite INTEGER DEFAULT 0,
@@ -105,8 +111,9 @@ def is_archive(name):
 # ---------------------------------------------------------------------------
 def sync(conn, library, roots, paths):
     """After a scan: `paths` = the images now found under `roots` (the library's roots that were
-    walked; a .zip stands for the images in it). New ones are added, ones no longer there are marked gone, ones back are restored.
-    Roots that weren't walked (an offline share) are left alone. -> {added, removed, restored}"""
+    walked; a .zip stands for the images in it). New ones are added, ones no longer there are marked gone, ones back are restored,
+    and a new one that is a photo moved from somewhere else takes over that photo's row (and its album's data).
+    Roots that weren't walked (an offline share) are left alone. -> {added, removed, restored, moved}"""
     ensure_schema(conn)
     roots = [os.path.normpath(r) for r in roots]
     found = {os.path.normpath(p) for p in paths}
@@ -117,21 +124,37 @@ def sync(conn, library, roots, paths):
     under = ' OR '.join(['path LIKE ? ESCAPE \'\\\''] * len(roots)) or '0'
     likes = [_like_prefix(r) for r in roots]
     known = {r[0]: r[1] for r in conn.execute(f'SELECT path, deleted_at FROM images WHERE {under}', likes)}
-    added = restored = removed = 0
+    gone_here = {p for p, d in known.items() if d is None and p not in found}
+    info = {}                                                               # the new ones: path -> (size, mtime, zip, name inside)
     for p in found:
-        if p not in known:
-            archive, member, size, mtime = in_zips.get(p, (None, None, None, None))
-            if not archive:
-                try:
-                    st = os.stat(p)
-                except OSError:
-                    continue
-                size, mtime = st.st_size, int(st.st_mtime)
+        if p in known:
+            continue
+        archive, member, size, mtime = in_zips.get(p, (None, None, None, None))
+        if not archive:
+            try:
+                st = os.stat(p)
+            except OSError:
+                continue
+            size, mtime = st.st_size, int(st.st_mtime)
+        info[p] = (size, mtime, archive, member)
+    moves = _find_moves(conn, info, found, gone_here)
+    added = restored = removed = moved = 0
+    pairs = Counter()                                                       # (old folder, new folder) -> photos moved
+    for p, (size, mtime, archive, member) in info.items():
+        old = moves.get(p)
+        if old and _relocate(conn, old[0], p, library, roots, size, mtime, archive, member):
+            pairs[(old[1], os.path.dirname(p))] += 1
+            gone_here.discard(old[2])
+            moved += 1
+        else:
             _insert(conn, p, library, roots, size, mtime, now, archive, member)
             added += 1
-        elif known[p] is not None:
+    for p in found:
+        if p in known and known[p] is not None:
             conn.execute('UPDATE images SET deleted_at = NULL, library = ? WHERE path = ?', (library, p))
             restored += 1
+    if pairs:
+        _move_album_data(conn, pairs)
     changed = {r[0] for r in reread}
     for z, size, mtime, members in reread:
         conn.execute('INSERT OR REPLACE INTO image_archives (path, size, mtime, members) VALUES (?, ?, ?, ?)',
@@ -139,13 +162,115 @@ def sync(conn, library, roots, paths):
     for p, (z, _member, size, mtime) in in_zips.items():
         if p in known and z in changed:                      # replaced: the thumbnail goes with its time
             conn.execute('UPDATE images SET size = ?, mtime = ? WHERE path = ?', (size, mtime, p))
-    gone = [p for p, d in known.items() if d is None and p not in found]
+    gone = sorted(gone_here)
     for k in range(0, len(gone), 500):
         chunk = gone[k:k + 500]
-        removed += conn.execute(f'UPDATE images SET deleted_at = ? WHERE path IN ({",".join("?" * len(chunk))})',
+        removed += conn.execute(f'UPDATE images SET deleted_at = ? WHERE path IN ({",".join("?" * len(chunk))}) AND deleted_at IS NULL',
                                 [now] + chunk).rowcount
     conn.commit()
-    return {'added': added, 'removed': removed, 'restored': restored}
+    return {'added': added, 'removed': removed, 'restored': restored, 'moved': moved}
+
+
+def _find_moves(conn, info, found, gone_here):
+    """New photos that are ones moved from somewhere else -> {new path: (old id, old folder, old path)}.
+    The same photo = the same file name and size, and its old file isn't there any more: gone at this scan,
+    gone before, or (another library not scanned yet) a file that's missing from a share that is there.
+    Matched folder by folder, so a stray same-named file doesn't count: a new folder takes photos from the
+    old folders that gave it at least two of them (or all of them, for a folder of one); the old folder
+    giving most comes first. A copy (the old file still there) is a new photo."""
+    if not info:
+        return {}
+    want = {(os.path.basename(p), v[0]) for p, v in info.items()}
+    names = sorted({n for n, _ in want})
+    cands = {}                                                              # (name, size) -> [(id, folder, path, mtime)]
+    for k in range(0, len(names), 500):
+        chunk = names[k:k + 500]
+        for i, path, folder, name, size, mtime, deleted, root, archive in conn.execute(
+                f'SELECT id, path, folder, filename, size, mtime, deleted_at, root, archive FROM images '
+                f'WHERE filename IN ({",".join("?" * len(chunk))})', chunk):
+            if (name, size) not in want or path in found:
+                continue
+            if deleted is None and path not in gone_here:          # in another library, or not walked now
+                if os.path.exists(archive or path) or not (root and os.path.isdir(root)):
+                    continue                                       # still there (a copy), or its share is offline
+            cands.setdefault((name, size), []).append((i, folder, path, mtime))
+    if not cands:
+        return {}
+    by_folder = {}
+    for p in info:
+        by_folder.setdefault(os.path.dirname(p), []).append(p)
+    used, out = set(), {}
+    for new_folder, ps in sorted(by_folder.items()):
+        key = {p: (os.path.basename(p), info[p][0]) for p in ps}
+        count = Counter()
+        for p in ps:
+            count.update({c[1] for c in cands.get(key[p], ()) if c[0] not in used})
+        rank = {g: n for n, (g, m) in enumerate(count.most_common()) if m >= 2 or m == len(ps)}
+        for p in ps:
+            opts = [c for c in cands.get(key[p], ()) if c[0] not in used and c[1] in rank]
+            if not opts:
+                continue
+            opts.sort(key=lambda c: (rank[c[1]], c[3] != info[p][1], os.path.basename(c[1]) != os.path.basename(new_folder), c[0]))
+            used.add(opts[0][0])
+            out[p] = (opts[0][0], opts[0][1], opts[0][2])
+    return out
+
+
+def _relocate(conn, image_id, p, library, roots, size, mtime, archive=None, member=None):
+    """A photo moved to p: its row follows (same id: its favorite, a cover, the thumbnail). -> done"""
+    root = max((r for r in roots if p.startswith(r + os.sep)), key=len, default=None)
+    kind = 'video' if not archive and is_video(p) else None
+    try:
+        return conn.execute('UPDATE images SET path = ?, library = ?, root = ?, folder = ?, filename = ?, size = ?, mtime = ?, '
+                            'archive = ?, member = ?, kind = ?, deleted_at = NULL WHERE id = ?',
+                            (p, library, root, os.path.dirname(p), os.path.basename(p), size, mtime, archive, member, kind,
+                             image_id)).rowcount > 0
+    except sqlite3.IntegrityError:                                          # that path has a row already
+        return False
+
+
+def _move_album_data(conn, pairs):
+    """Albums whose photos moved: their title, favorite, cover, fields and videos go to the new folder (what the new
+    folder has of its own stays; a field gets both). Copied when the photos split up; the old folder keeps
+    its data until none of its photos are left there at all."""
+    for (old, new), _n in sorted(pairs.items(), key=lambda x: -x[1]):
+        if old == new:
+            continue
+        a = conn.execute('SELECT favorite, cover_id, title FROM image_albums WHERE folder = ?', (old,)).fetchone()
+        if a:
+            fav, cover, title = a
+            if cover is not None and not conn.execute('SELECT 1 FROM images WHERE id = ? AND folder = ?', (cover, new)).fetchone():
+                cover = None                                                # that photo went elsewhere
+            conn.execute('INSERT OR IGNORE INTO image_albums (folder) VALUES (?)', (new,))
+            conn.execute('UPDATE image_albums SET favorite = MAX(COALESCE(favorite, 0), ?), cover_id = COALESCE(cover_id, ?), '
+                         'title = COALESCE(title, ?) WHERE folder = ?', (fav or 0, cover, title, new))
+        conn.execute('INSERT OR IGNORE INTO image_album_meta (folder, field, value) '
+                     'SELECT ?, field, value FROM image_album_meta WHERE folder = ?', (new, old))
+        conn.execute('INSERT OR IGNORE INTO image_album_videos (folder, video_id) '
+                     'SELECT ?, video_id FROM image_album_videos WHERE folder = ?', (new, old))
+    for old in {o for o, n in pairs if o != n}:
+        if not conn.execute('SELECT 1 FROM images WHERE folder = ? LIMIT 1', (old,)).fetchone():
+            for t in ('image_albums', 'image_album_meta', 'image_album_videos'):
+                conn.execute(f'DELETE FROM {t} WHERE folder = ?', (old,))
+
+
+def relabel(conn, lib_roots):
+    """Every photo's library and root: the most specific library folder it's in, like a video's (a folder moved
+    to another library in Settings, or one library's folder inside another's). lib_roots = [(library, root)].
+    Photos in no library's folders keep theirs. -> how many changed"""
+    ensure_schema(conn)
+    roots = sorted(((lib, os.path.normpath(r)) for lib, r in lib_roots if r), key=lambda x: len(x[1]), reverse=True)
+    if not roots:
+        return 0
+    changed = []
+    for i, path, lib, root in conn.execute('SELECT id, path, library, root FROM images'):
+        m = next(((l, r) for l, r in roots if path.startswith(r + os.sep)), None)
+        if m and (m[0] != lib or m[1] != root):
+            changed.append((m[0], m[1], i))
+    if changed:
+        conn.executemany('UPDATE images SET library = ?, root = ? WHERE id = ?', changed)
+        conn.commit()
+    return len(changed)
 
 
 def _insert(conn, p, library, roots, size, mtime, now, archive=None, member=None):

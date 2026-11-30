@@ -55,7 +55,7 @@ class Images(unittest.TestCase):
         self.assertEqual(self.sync([a])['removed'], 1)
         self.assertEqual(len(images.album_images(self.conn, os.path.dirname(a))), 1)
         self.assertEqual(self.sync([a, b])['restored'], 1)
-        self.assertEqual(self.sync([a, b]), {'added': 0, 'removed': 0, 'restored': 0})
+        self.assertEqual(self.sync([a, b]), {'added': 0, 'removed': 0, 'restored': 0, 'moved': 0})
 
     def test_an_offline_root_is_left_alone(self):
         a, = self.add('Set A/1.jpg')
@@ -157,7 +157,7 @@ class Images(unittest.TestCase):
         reads = []
         real, images._read_zip = images._read_zip, lambda z: reads.append(z) or real(z)
         self.addCleanup(setattr, images, '_read_zip', real)
-        self.assertEqual(self.sync([p]), {'added': 0, 'removed': 0, 'restored': 0})
+        self.assertEqual(self.sync([p]), {'added': 0, 'removed': 0, 'restored': 0, 'moved': 0})
         self.assertEqual(reads, [])
         first = images.album_images(self.conn, p)[0]
         self.zip('Set.zip', ['2.jpg'] + ['1.jpg'], mtime=2000)
@@ -172,7 +172,7 @@ class Images(unittest.TestCase):
         self.assertEqual(self.sync([])['removed'], 1)
         self.assertEqual(self.sync([p])['restored'], 1)
         os.remove(p)                                                        # stat fails, e.g. the share dropped
-        self.assertEqual(self.sync([p]), {'added': 0, 'removed': 0, 'restored': 0})
+        self.assertEqual(self.sync([p]), {'added': 0, 'removed': 0, 'restored': 0, 'moved': 0})
 
     def test_a_bad_or_half_downloaded_zip_is_skipped_until_it_changes(self):
         p = os.path.join(self.root, 'Broken.zip')
@@ -339,6 +339,192 @@ class Images(unittest.TestCase):
         images.ensure_schema(conn)
         self.assertTrue({'archive', 'member'} <= {r[1] for r in conn.execute('PRAGMA table_info(images)')})
         self.assertIn('title', {r[1] for r in conn.execute('PRAGMA table_info(image_albums)')})
+
+
+class MovedPhotos(unittest.TestCase):
+    """A folder moved (or split) on disk, within a library or to another one: the same photos, and the album's data goes along."""
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix='lustr-mv-')
+        self.a, self.b = os.path.join(self.dir, 'A'), os.path.join(self.dir, 'B')
+        os.makedirs(self.a)
+        os.makedirs(self.b)
+        self.conn = sqlite3.connect(':memory:')
+        self.conn.execute('CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT, updated_at TEXT)')
+        images.ensure_schema(self.conn)
+
+    def photos(self, folder, names, size=(200, 100)):
+        out = []
+        for n in names:
+            _jpeg(os.path.join(folder, n), size)
+            out.append(os.path.join(folder, n))
+        return out
+
+    def walk(self, root):
+        return [os.path.join(d, f) for d, _, fs in os.walk(root) for f in fs]
+
+    def scan(self, lib, root):
+        return images.sync(self.conn, lib, [root], self.walk(root))
+
+    def decorate(self, folder):
+        """An album with everything an album can have."""
+        c = self.conn
+        ids = [i['id'] for i in images.album_images(c, folder)]
+        images.set_cover(c, folder, ids[1])
+        images.set_favorite(c, folder=folder, on=True)
+        images.set_favorite(c, ids=[ids[0]], on=True)
+        c.execute('UPDATE image_albums SET title = ? WHERE folder = ?', ('My shoot', folder))
+        c.executemany('INSERT INTO image_album_meta (folder, field, value) VALUES (?, ?, ?)',
+                      [(folder, 'cast', 'Jane Doe'), (folder, 'tags', 'outdoor')])
+        images.link_videos(c, folder, ['v1'])
+        c.commit()
+        return ids
+
+    def album(self, folder):
+        c = self.conn
+        return {'row': c.execute('SELECT favorite, cover_id, title FROM image_albums WHERE folder = ?', (folder,)).fetchone(),
+                'meta': sorted(c.execute('SELECT field, value FROM image_album_meta WHERE folder = ?', (folder,)).fetchall()),
+                'videos': [r[0] for r in c.execute('SELECT video_id FROM image_album_videos WHERE folder = ?', (folder,))]}
+
+    def live(self, folder):
+        return [(i['id'], i['favorite']) for i in images.album_images(self.conn, folder)]
+
+    def move(self, src, dst):
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        os.rename(src, dst)
+
+    def test_a_folder_moved_to_another_library_keeps_its_photos_and_album(self):
+        old = os.path.join(self.a, 'Shoot')
+        self.photos(old, ['1.jpg', '2.jpg', '3.jpg'])
+        self.scan('A', self.a)
+        ids = self.decorate(old)
+        before = self.album(old)
+        new = os.path.join(self.b, 'Sets', 'Shoot')
+        self.move(old, new)
+        n = self.scan('B', self.b)                                # B first: A's rows still look live
+        self.assertEqual((n['moved'], n['added']), (3, 0))
+        self.assertEqual(sorted(i for i, _ in self.live(new)), sorted(ids))
+        self.assertTrue(dict(self.live(new))[ids[0]])             # a photo's own favorite
+        self.assertEqual(self.album(new), before)                 # title, favorite, cover, fields, videos
+        self.assertEqual(self.album(old), {'row': None, 'meta': [], 'videos': []})
+        lib = self.conn.execute('SELECT DISTINCT library FROM images').fetchall()
+        self.assertEqual(lib, [('B',)])
+        self.assertEqual(self.scan('A', self.a), {'added': 0, 'removed': 0, 'restored': 0, 'moved': 0})
+
+    def test_the_other_order_too_old_library_scanned_first(self):
+        old = os.path.join(self.a, 'Shoot')
+        self.photos(old, ['1.jpg', '2.jpg'])
+        self.scan('A', self.a)
+        ids = self.decorate(old)
+        new = os.path.join(self.b, 'Shoot')
+        self.move(old, new)
+        self.assertEqual(self.scan('A', self.a)['removed'], 2)    # gone from A...
+        self.assertEqual(self.scan('B', self.b)['moved'], 2)      # ...and found in B
+        self.assertEqual(sorted(i for i, _ in self.live(new)), sorted(ids))
+        self.assertEqual(self.album(new)['row'][2], 'My shoot')
+
+    def test_a_move_within_a_library(self):
+        old = os.path.join(self.a, 'Shoot')
+        self.photos(old, ['1.jpg', '2.jpg'])
+        self.scan('A', self.a)
+        ids = self.decorate(old)
+        new = os.path.join(self.a, '2024', 'Shoot (renamed)')
+        self.move(old, new)
+        n = self.scan('A', self.a)
+        self.assertEqual((n['moved'], n['added'], n['removed']), (2, 0, 0))
+        self.assertEqual(sorted(i for i, _ in self.live(new)), sorted(ids))
+        self.assertEqual(self.album(new)['meta'], [('cast', 'Jane Doe'), ('tags', 'outdoor')])
+
+    def test_subfolders_split_into_different_folders_and_libraries(self):
+        top = os.path.join(self.a, 'Model')
+        x, y = os.path.join(top, 'Beach'), os.path.join(top, 'Studio')
+        self.photos(x, ['1.jpg', '2.jpg'])
+        self.photos(y, ['1.jpg', '2.jpg'], size=(300, 100))       # same names, other files
+        self.scan('A', self.a)
+        self.decorate(x)
+        self.conn.execute('INSERT INTO image_albums (folder, title) VALUES (?, ?)', (y, 'Studio day'))
+        self.conn.commit()
+        nx, ny = os.path.join(self.b, 'Beach'), os.path.join(self.a, 'Elsewhere', 'Studio')
+        self.move(x, nx)
+        self.move(y, ny)
+        self.scan('B', self.b)
+        self.scan('A', self.a)
+        self.assertEqual(self.album(nx)['row'][2], 'My shoot')
+        self.assertEqual(self.album(ny)['row'][2], 'Studio day')
+        self.assertEqual(len(self.live(nx)) + len(self.live(ny)), 4)
+        self.assertEqual(self.conn.execute('SELECT COUNT(*) FROM images').fetchone()[0], 4)   # no new rows
+
+    def test_half_an_album_moved_both_halves_have_its_data(self):
+        old = os.path.join(self.a, 'Shoot')
+        self.photos(old, ['1.jpg', '2.jpg', '3.jpg', '4.jpg'])
+        self.scan('A', self.a)
+        ids = self.decorate(old)
+        new = os.path.join(self.a, 'Shoot part 2')
+        os.makedirs(new)
+        for n in ('3.jpg', '4.jpg'):
+            os.rename(os.path.join(old, n), os.path.join(new, n))
+        self.assertEqual(self.scan('A', self.a)['moved'], 2)
+        self.assertEqual(self.album(new)['meta'], self.album(old)['meta'])
+        self.assertEqual(self.album(new)['row'][2], 'My shoot')
+        self.assertIsNone(self.album(new)['row'][1])               # the cover (photo 2) stayed behind
+        self.assertEqual(self.album(old)['row'][1], ids[1])
+
+    def test_a_copy_is_new_photos(self):
+        old = os.path.join(self.a, 'Shoot')
+        self.photos(old, ['1.jpg', '2.jpg'])
+        self.scan('A', self.a)
+        self.decorate(old)
+        self.photos(os.path.join(self.b, 'Shoot'), ['1.jpg', '2.jpg'])
+        n = self.scan('B', self.b)
+        self.assertEqual((n['added'], n['moved']), (2, 0))
+        self.assertEqual(len(self.live(old)), 2)
+        self.assertEqual(self.album(os.path.join(self.b, 'Shoot'))['row'], None)
+
+    def test_one_same_named_file_in_a_new_folder_is_not_a_move(self):
+        old = os.path.join(self.a, 'Shoot')
+        self.photos(old, ['1.jpg', '2.jpg'])
+        self.scan('A', self.a)
+        os.remove(os.path.join(old, '1.jpg'))
+        self.scan('A', self.a)                                     # 1.jpg gone
+        self.photos(os.path.join(self.b, 'Other'), ['1.jpg', 'x.jpg', 'y.jpg'])
+        self.assertEqual(self.scan('B', self.b)['moved'], 0)
+
+    def test_an_offline_share_is_not_a_move(self):
+        old = os.path.join(self.a, 'Shoot')
+        self.photos(old, ['1.jpg', '2.jpg'])
+        self.scan('A', self.a)
+        self.photos(os.path.join(self.b, 'Shoot'), ['1.jpg', '2.jpg'])
+        os.rename(self.a, self.a + '-offline')                     # A's share dropped: its files can't be seen
+        self.assertEqual(self.scan('B', self.b)['moved'], 0)
+
+    def test_a_moved_zip(self):
+        old = os.path.join(self.a, 'set.zip')
+        src = self.photos(os.path.join(self.dir, 'src'), ['1.jpg', '2.jpg'])
+        with zipfile.ZipFile(old, 'w') as z:
+            for p in src:
+                z.write(p, os.path.basename(p))
+        self.scan('A', self.a)
+        ids = sorted(i['id'] for i in images.album_images(self.conn, old))
+        self.conn.execute('INSERT INTO image_album_meta (folder, field, value) VALUES (?, ?, ?)', (old, 'tags', 'zip'))
+        self.conn.commit()
+        new = os.path.join(self.b, 'set.zip')
+        self.move(old, new)
+        self.assertEqual(self.scan('B', self.b)['moved'], 2)
+        self.assertEqual(sorted(i['id'] for i in images.album_images(self.conn, new)), ids)
+        self.assertEqual(self.album(new)['meta'], [('tags', 'zip')])
+        self.assertEqual({r[0] for r in self.conn.execute('SELECT archive FROM images')}, {new})
+
+    def test_relabel_a_folder_given_to_another_library_and_nested_folders(self):
+        x = os.path.join(self.a, 'Shoot')
+        inner = os.path.join(self.a, 'Inner')
+        self.photos(x, ['1.jpg'])
+        self.photos(inner, ['2.jpg'])
+        self.scan('A', self.a)
+        # A's folder now belongs to C, and A/Inner is library D's (inside it)
+        n = images.relabel(self.conn, [('C', self.a), ('D', inner)])
+        self.assertEqual(n, 2)
+        got = dict(self.conn.execute('SELECT filename, library FROM images'))
+        self.assertEqual(got, {'1.jpg': 'C', '2.jpg': 'D'})
+        self.assertEqual(images.relabel(self.conn, [('C', self.a), ('D', inner)]), 0)
 
 
 if __name__ == '__main__':
