@@ -33,6 +33,7 @@ Right-click a video → **🌐 Find scene…**.
    - **Only:** type a performer or a site next to **Only** to search for their scenes and hide everything else. Use it when the video's cast or site is missing or wrong. A site you haven't linked is matched by its name.
 2. Pick the right result (**Best match** marks the likeliest; hover a thumbnail to preview) and click **Link selected**.
 3. **Suggest metadata** shows what the scene could add: title, date, site, performers, tags. Each is ticked or not according to your [tag mappings](tag-mappings.md). Change anything for this video only, add your own values under **Add your own**, then save.
+   - **Billed under another name:** a performer shown as `Real Name (as Other Name)` has **Use:** buttons for both names, with the one your video already has picked. Pick the other one and saving replaces that name in this video's cast (a Male Cast mark moves with it). Other videos aren't changed. **(new)** means that name isn't in your cast yet and will be added.
 
 **Fix match** and **Clear link** work as for performers.
 

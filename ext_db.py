@@ -3238,6 +3238,24 @@ def _valid_date(y, m, d):
         return None
 
 
+def _billed_as(conn, p, idx, on_video):
+    """A scene performer credited under another name ("Real Name (as Other Name)"): both names, as your cast has them,
+    so Suggest metadata can offer either, and the one this video already has (exactly as it's written there), which
+    picking the other replaces. -> {real, billed, real_new, billed_new, on_video, on_video_is: 'real' / 'billed' / None} or None"""
+    real_n, billed_n = p.get('name'), p.get('as')
+    if not real_n or not billed_n or norm_name(real_n) == norm_name(billed_n):
+        return None
+    hr, hb = idx.get(norm_name(real_n)), idx.get(norm_name(billed_n))
+    real = resolve_primary(conn, hr) if hr else None
+    billed = resolve_primary(conn, hb) if hb else None
+    if real and billed and real.lower() == billed.lower():
+        return None                                      # one performer in your cast (an alias): nothing to pick
+    real, billed = real or real_n, billed or billed_n
+    on_is = 'real' if real.lower() in on_video else 'billed' if billed.lower() in on_video else None
+    return {'real': real, 'billed': billed, 'real_new': not hr, 'billed_new': not hb,
+            'on_video': on_video[(real if on_is == 'real' else billed).lower()] if on_is else None, 'on_video_is': on_is}
+
+
 def _cast_index(conn):
     """normalised name -> display name, for every cast value and alias you have."""
     idx = {}
@@ -4629,6 +4647,9 @@ def build_scene_suggestions(conn, path, full_movie=None):
             perfs = []
     linked = {r[1]: r[0] for r in _rows(conn, 'SELECT cast_name, ext_id FROM cast_ext_link WHERE ext_source = ?', (source,))}
     idx = _cast_index(conn)
+    on_video = {}                                               # a performer's primary name -> the name this video has
+    for c in _video_field_values(conn, vid, 'cast'):
+        on_video.setdefault(resolve_primary(conn, c).lower(), c)
     resolved = []
     for p in perfs:
         local, how = None, None
@@ -4639,11 +4660,14 @@ def build_scene_suggestions(conn, path, full_movie=None):
             if hit:
                 local = resolve_primary(conn, hit)
                 how = 'tpdb-name' if source == 'tpdb' else 'name'      # ThePornDB performers match by canonical/credited name
+        alt = _billed_as(conn, p, idx, on_video)
+        if alt and alt['on_video'] and local and local.lower() not in on_video:
+            local = resolve_primary(conn, alt['on_video'])   # the name this video has already: not both names on it
         gender = _scene_gender(p, genders.get(local) if local else None)
-        resolved.append((p, local, how, gender))
-    straight = scene_is_straight(video_types(conn, vid, orient), orient, [g for *_, g in resolved if g])
+        resolved.append((p, local, how, gender, alt))
+    straight = scene_is_straight(video_types(conn, vid, orient), orient, [r[3] for r in resolved if r[3]])
     vtypes = video_types(conn, vid, orient, straight)
-    for p, local, how, gender in resolved:
+    for p, local, how, gender, alt in resolved:
         ext_label = p.get('name') or '?'
         if p.get('as') and norm_name(p['as']) != norm_name(ext_label):
             ext_label += f' (as {p["as"]})'
@@ -4654,6 +4678,8 @@ def build_scene_suggestions(conn, path, full_movie=None):
         ext_g = gender_from_external(p.get('gender'))
         gx = {'gender': stored, 'ext_gender': ext_g,
               'gender_default': default_gender(stored, ext_g, is_man, vtypes == ['gay'])}
+        if alt:
+            gx['name_alt'] = alt
         if local:
             in_cast = local.lower() in cast_prim
             if how in ('linked', 'tpdb-name'):

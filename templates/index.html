@@ -4706,6 +4706,7 @@
                         items.forEach(i => {
                             const e = sg.edits[i.field + '|' + String(i.value).toLowerCase()];
                             if (e !== undefined) { this.extSceneSetValue(i, e, d.current || {}, d.vocab || {}); if (i.choices) i.picked = true; }
+                            if (i.name_alt) this.extSceneNameAltSync(i);
                         });
                         sg.extra.forEach(e => {
                             const same = items.find(i => i.field === e.field && String(i.value).toLowerCase() === e.value.toLowerCase());
@@ -4890,6 +4891,7 @@
                         it.already_set = cur.some(x => String(x).toLowerCase() === lc);
                         if (vocab[it.field]) it.new_value = !vocab[it.field].some(x => String(x).toLowerCase() === lc);
                     }
+                    if (it.name_alt) this.extSceneNameAltSync(it);
                 },
 
                 extSceneEditStart(it) {
@@ -4953,6 +4955,34 @@
                 },
 
                 // same-name performers: pick which 'Jane Doe' this scene's performer is (this video only)
+                // a performer billed under another name: use their real name or the billed one. The one this video
+                // doesn't have yet replaces the one it has (on this video only).
+                extSceneUseName(it, which) {
+                    const sg = this.extScene.suggest, a = it.name_alt;
+                    if (!a) return;
+                    const v = a[which];
+                    if (String(v).toLowerCase() === String(it.value).toLowerCase()) return;
+                    const c = { ...sg.checked };
+                    delete c[this.extSceneSuggestKey(it)];
+                    const orig = it.orig_value === undefined ? it.value : it.orig_value;
+                    sg.edits = { ...sg.edits, [it.field + '|' + String(orig).toLowerCase()]: v };
+                    this.extSceneSetValue(it, v, sg.current, sg.vocab);                  // ...and extSceneNameAltSync
+                    if (!it.already_set) c[this.extSceneSuggestKey(it)] = true;          // switching it means you want it
+                    sg.checked = c;
+                },
+                extSceneNameAltSync(it) {                 // after the value changed: which name, new cast entry, what it replaces
+                    const a = it.name_alt, lc = String(it.value).toLowerCase();
+                    if (!a) return;
+                    it.name_pick = lc === String(a.billed).toLowerCase() ? 'billed' : 'real';
+                    it.new_cast = !!a[it.name_pick + '_new'];
+                    if (a.on_video_is) it.already_set = a.on_video_is === it.name_pick;     // its entry may be spelled as an alias
+                    it.replaces = a.on_video && !it.already_set ? a.on_video : null;
+                    it.change = !!it.replaces;
+                    it.edited = false;                        // the Use: buttons say which; no "edited" / back arrow
+                    if (it.base_reason === undefined) it.base_reason = it.reason;
+                    it.reason = it.base_reason + (it.replaces ? ` · replaces “${it.replaces}” on this video` : '');
+                },
+
                 async extScenePickSame(it) {
                     const sg = this.extScene.suggest;
                     const pick = await this.castPickOne(it.value, it.choices);
@@ -5162,10 +5192,14 @@
                     const genderSaves = this.extSceneGenderSaves();
                     const makeWhole = this.extSceneMakesWhole();
                     if ((!picked.length && !genderSaves.length && sg.fullMovie !== true) || sc.busy) return;
-                    const updates = {}, addTo = {}, male = [], unmale = [], castAdded = [], tags = [];
+                    const updates = {}, addTo = {}, male = [], unmale = [], castAdded = [], tags = [], replaced = [];
                     const lc = v => String(v).toLowerCase();
                     for (const it of picked) {
                         if (it.field === 'title' || it.field === 'year') { updates[it.field] = it.value; continue; }
+                        if (it.replaces) {                    // the other name of a billed-as performer: off this video
+                            replaced.push(it.replaces);
+                            if ((sg.current.male_cast || []).some(v => lc(v) === lc(it.replaces))) unmale.push(it.replaces);
+                        }
                         const f = it.field === 'male_cast' ? 'cast' : it.field;
                         (addTo[f] = addTo[f] || []).push(it.value);
                         if (it.field === 'male_cast') male.push(it.value);
@@ -5180,7 +5214,8 @@
                         if (picked.length || makeWhole) {
                             const res = await fetch('/api/metadata/update', {
                                 method: 'POST', headers: { 'Content-Type': 'application/json' },
-                                body: JSON.stringify({ paths: [sc.path], updates, add_to_lists: addTo })
+                                body: JSON.stringify({ paths: [sc.path], updates, add_to_lists: addTo,
+                                                       remove_from_lists: replaced.length ? { cast: replaced } : undefined })
                             });
                             if (!res.ok) {
                                 const err = await res.json().catch(() => ({}));
@@ -5196,7 +5231,7 @@
                             try { await this.extDbPost('/api/extdb/scene/tagmap/used', { source: sg.source, tags }); } catch (e) { /* bookkeeping only */ }
                         }
                         await this.fetchVideos('none');
-                        let msg = picked.length ? `Added ${picked.length} item${picked.length === 1 ? '' : 's'}: ` + picked.map(i => i.value).join(', ') : '';
+                        let msg = picked.length ? `Added ${picked.length} item${picked.length === 1 ? '' : 's'}: ` + picked.map(i => i.replaces ? `${i.value} (instead of ${i.replaces})` : i.value).join(', ') : '';
                         if (makeWhole && sg.fullMovie === true) msg += (msg ? ' · ' : '') + 'marked as the whole movie (full.movie)';
                         if (gOk.length) msg += (msg ? ' · ' : '') + 'gender: ' + gOk.map(s => s.name + ' ' + this.genderLabel(s.gender)).join(', ');
                         if (gFail.length) sc.error = 'Could not save the gender of ' + gFail.map(s => s.name).join(', ');
@@ -25197,6 +25232,18 @@ No metadata is changed.`)) return;
                                                     class="ml-auto text-gray-500 hover:text-red-400 text-lg leading-none px-1" title="Remove">&times;</button>
                                         </div>
                                         <div class="text-xs text-gray-400 mt-0.5" x-text="it.reason"></div>
+                                        <!-- billed under another name: which name to use on this video -->
+                                        <div x-show="it.name_alt" class="flex flex-wrap items-center gap-1 mt-1 text-xs" @click.prevent.stop>
+                                            <span class="text-gray-500">Use:</span>
+                                            <template x-for="w in ['real', 'billed']" :key="'na' + w">
+                                                <button type="button" @click="extSceneUseName(it, w)" class="px-1.5 py-0.5 rounded"
+                                                        :class="it.name_pick === w ? 'bg-blue-600 text-white' : 'bg-gray-700 text-gray-300 hover:bg-gray-600'"
+                                                        :title="(w === 'real' ? 'Their name on the scene database' : 'The name they were billed as in this scene')
+                                                                + (it.name_alt?.[w + '_new'] ? ' - not in your cast yet' : '')
+                                                                + (it.name_alt?.on_video && it.name_alt.on_video.toLowerCase() !== String(it.name_alt?.[w]).toLowerCase() ? ' - replaces “' + it.name_alt.on_video + '” on this video' : '')"
+                                                        x-text="(w === 'real' ? '' : 'billed as ') + (it.name_alt?.[w] || '') + (it.name_alt?.[w + '_new'] ? ' (new)' : '')"></button>
+                                            </template>
+                                        </div>
                                         <div x-show="(it.field === 'cast' || it.field === 'male_cast') && extSceneGenderHint(it)"
                                              class="text-xs text-blue-300 mt-0.5" x-text="extSceneGenderHint(it)"></div>
                                         <div x-show="it.ext_tag" class="flex flex-wrap items-center gap-1 mt-1 text-xs" @click.prevent.stop>
