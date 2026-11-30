@@ -648,7 +648,8 @@
                 chapterJob: null, chapterJobTimer: null,   // Settings: import chapters from all videos
                 clipMk: { open: false, path: '', video: null, title: '', start: 0, end: 10, dur: 0, format: 'webm', size: 720, fps: 0,
                           shape: 'original', cx: 0.5, cy: 0.5, audio: true, quality: 'standard', busy: false, error: '', thumb: '', w: 0, h: 0,
-                          rate: 30, now: 0, v0: 0, v1: 30, tw: 0, drag: null, pending: null, looping: false, hadLoop: false },   // the clip editor's timeline
+                          rate: 30, now: 0, v0: 0, v1: 30, tw: 0, drag: null, pending: null, looping: false, hadLoop: false,
+                          kept: null, made: [], justMade: false, lenNote: '' },   // the clip editor's timeline
                 clipsWin: { open: false, rows: [], total: 0, page: 1, loading: false, status: null, timer: null,
                             format: '', q: '', cast: '', library: '', video_id: '', label: '', sort: 'newest', hover: null, big: null },
                 cc: { loaded: false, settings: null, models: [], whisper: false, status: null, busy: false, msg: '', libsText: '',
@@ -13601,7 +13602,7 @@ No metadata is changed.`)) return;
                     const sv = document.getElementById('npStripView');
                     if (sv) sv.innerHTML = '';
                     np.stripReady = false;
-                    this.clipMk.open = false;
+                    if (this.clipMk.open) this.clipClose();       // remembers where it was, for this video
                     window.lustrNP.cues = null;
                     np.open = false;
                     TimerManager.videoPlaying(false);
@@ -13693,15 +13694,27 @@ No metadata is changed.`)) return;
                     if (!p.length || p.length > 3 || p.some(x => x === '' || isNaN(+x))) return NaN;
                     return p.reduce((a, x) => a * 60 + +x, 0);
                 },
-                // open the editor on the new player's video: the A-B loop if set, else 10 s from now
+                // open the editor on the new player's video: where you left it on this video, else the A-B loop if set,
+                // else 10 s from now (a new A-B loop set since beats where you left it)
                 clipOpen() {
                     const np = this.np, p = this.npPlayer();
                     if (!np.data || !np.video) return;
                     const C = this.clipMk, dur = np.data.duration || 0;
                     C.rate = np.data.fps || 30;
                     const now = p ? p.currentTime() : 0;
+                    const loop = np.loopA !== null && np.loopB !== null;
+                    const kept = C.kept && C.kept.path === np.video.path ? C.kept : null;
+                    if (kept && !(loop && (Math.abs(np.loopA - kept.start) > 1e-3 || Math.abs(np.loopB - kept.end) > 1e-3))) {
+                        Object.assign(C, { open: true, video: np.video, dur, now, busy: false, error: '', drag: null, pending: null,
+                                           looping: false, hadLoop: loop, start: kept.start, end: kept.end, title: kept.title });
+                        if (p && !p.paused()) p.pause();
+                        this.clipView(kept.v0, kept.v1 - kept.v0);
+                        this.$nextTick(() => { this.clipMeasure(); this.clipTick(); });
+                        return;
+                    }
+                    if (!kept) C.made = [];                       // another video: its own list of clips made
                     let fs = this.clipFrame(now), fe = fs + Math.round(10 * C.rate);
-                    if (np.loopA !== null && np.loopB !== null) { fs = this.clipFrame(np.loopA); fe = Math.round(np.loopB * C.rate); }
+                    if (loop) { fs = this.clipFrame(np.loopA); fe = Math.round(np.loopB * C.rate); }
                     if (dur) fe = Math.min(fe, Math.floor(dur * C.rate));
                     if (fe <= fs) fe = fs + 1;
                     const v = np.video, t0 = Math.floor(fs / C.rate);
@@ -13719,6 +13732,7 @@ No metadata is changed.`)) return;
                 clipClose() {
                     const C = this.clipMk, np = this.np;
                     if (C.looping && !C.hadLoop) { np.loopA = null; np.loopB = null; }      // the preview's loop, not yours
+                    if (C.path) C.kept = { path: C.path, start: C.start, end: C.end, title: C.title, v0: C.v0, v1: C.v1 };   // reopening comes back here
                     Object.assign(C, { open: false, looping: false, drag: null, pending: null });
                 },
                 clipMeasure() {
@@ -13893,6 +13907,21 @@ No metadata is changed.`)) return;
                     }
                     this.clipKeepInView(which === 'start' ? C.start : C.end);
                 },
+                // a length from In: Out moves (on a frame, not past the video's end)
+                clipSetLen(sec) {
+                    const C = this.clipMk, rate = this.clipRate(), fs = this.clipFrame(C.start);
+                    let fe = fs + Math.max(1, Math.round(sec * rate));
+                    const last = C.dur ? Math.floor(C.dur * rate) : Infinity;
+                    C.lenNote = fe > last ? `The video ends ${(last - fs) / rate < 10 ? ((last - fs) / rate).toFixed(2) : Math.round((last - fs) / rate)} s after In` : '';
+                    this._clipLenSetting = true;
+                    try { this.clipSetOut(Math.min(fe, last)); } finally { this._clipLenSetting = false; }
+                    if (C.end > C.v1 || C.start < C.v0) this.clipFit();
+                },
+                clipTypedLen(text) {
+                    const t = this.clipParseTC(String(text || '').trim().replace(/\s*s$/i, ''));
+                    if (!isNaN(t) && t > 0) this.clipSetLen(t);
+                    else this.clipMk.lenNote = '';
+                },
                 clipTyped(which, text) {
                     const t = this.clipParseTC(text);
                     if (isNaN(t)) return;
@@ -13933,6 +13962,7 @@ No metadata is changed.`)) return;
                 },
                 clipLoopSync() {
                     const C = this.clipMk;
+                    if (C.lenNote && !this._clipLenSetting) C.lenNote = '';
                     if (C.looping) { this.np.loopA = C.start; this.np.loopB = C.end; }
                 },
                 // the timeline's tick marks: labels about every 90 px, frame ticks when zoomed in close
@@ -14020,8 +14050,11 @@ No metadata is changed.`)) return;
                         await this.extDbPostAny('/api/clips', { path: a.path, start: a.at, end: Math.min(C.end - off, a.end), format: C.format, shape: C.shape,
                                                                  size: C.size, fps: C.fps, cx: C.cx, cy: C.cy, audio: C.audio,
                                                                  quality: C.quality, title: C.title });
-                        this.clipClose();
-                        this.npChip('Clip queued - it appears under Clips when ready');
+                        // the editor stays open: the same part in another format, or another part, is one click away
+                        C.made.unshift({ k: Date.now(), fmt: { webm: 'WebM', mp4: 'MP4', gif: 'GIF' }[C.format], range: `${this.clipTC(C.start)} - ${this.clipTC(C.end)}` });
+                        C.justMade = true;
+                        clearTimeout(this._clipMadeTimer);
+                        this._clipMadeTimer = setTimeout(() => { C.justMade = false; }, 2000);
                     } catch (e) { C.error = e.message; } finally { C.busy = false; }
                 },
 
@@ -14047,6 +14080,25 @@ No metadata is changed.`)) return;
                 clipStep(d) {                             // full size: the previous / next finished clip
                     const done = this.clipsWin.rows.filter(c => c.status === 'done'), i = done.indexOf(this.clipsWin.big);
                     if (done.length) this.clipsWin.big = done[(i + d + done.length) % done.length];
+                },
+                // the full-size clip's one <video>: this clip's file and play it, or stop and let go of it
+                clipBigSync(big) {
+                    const v = document.getElementById('clipBigVideo');
+                    if (!v) return;
+                    if (big && big.format !== 'gif') {
+                        if (v.dataset.clip !== String(big.id)) {
+                            v.dataset.clip = String(big.id);
+                            v.src = big.src;
+                            const r = v.play(); if (r && r.catch) r.catch(() => {});
+                        }
+                        return;
+                    }
+                    if (v.dataset.clip) {
+                        v.pause();
+                        v.removeAttribute('src');
+                        v.load();                                 // drops the file: nothing keeps playing out of sight
+                        delete v.dataset.clip;
+                    }
                 },
                 clipSizeLabel(b) { return !b ? '' : b > 1e6 ? (b / 1e6).toFixed(1) + ' MB' : Math.round(b / 1e3) + ' KB'; },
                 clipLink(c) { return window.location.origin + c.src.split('?')[0]; },
@@ -21897,30 +21949,26 @@ No metadata is changed.`)) return;
                     <button @click="clipsWin.page++; clipsLoad()" :disabled="clipsWin.page * 60 >= clipsWin.total" class="px-2 py-1 rounded bg-gray-700 disabled:opacity-40">▶</button>
                 </div>
                 <!-- a clip full size (click a clip's picture): with sound and controls; ← → the others -->
-                <template x-if="clipsWin.big">
-                    <div class="lustr-dark absolute inset-0 z-10 bg-black/95 rounded-lg flex flex-col p-3" @click.self="clipsWin.big = null"
-                         @keydown.arrow-right.window="clipStep(1)" @keydown.arrow-left.window="clipStep(-1)">
+                <!-- one <video>, kept and driven by clipBigSync(): a nested x-if made two (two sounds, one you can't pause) -->
+                <div x-show="clipsWin.big" class="lustr-dark absolute inset-0 z-10 bg-black/95 rounded-lg flex flex-col p-3" @click.self="clipsWin.big = null"
+                     x-effect="clipBigSync(clipsWin.big)"
+                     @keydown.arrow-right.window="clipsWin.big && clipStep(1)" @keydown.arrow-left.window="clipsWin.big && clipStep(-1)">
                         <div class="flex items-center gap-2 text-sm text-gray-200 mb-2">
-                            <span class="font-medium truncate" x-text="clipsWin.big.title"></span>
-                            <span class="text-gray-400 whitespace-nowrap" x-text="clipsWin.big.format.toUpperCase() + ' · ' + clipsWin.big.duration + 's' + (clipsWin.big.size_bytes ? ' · ' + clipSizeLabel(clipsWin.big.size_bytes) : '')"></span>
+                            <span class="font-medium truncate" x-text="clipsWin.big?.title || ''"></span>
+                            <span class="text-gray-400 whitespace-nowrap" x-text="clipsWin.big ? clipsWin.big.format.toUpperCase() + ' · ' + clipsWin.big.duration + 's' + (clipsWin.big.size_bytes ? ' · ' + clipSizeLabel(clipsWin.big.size_bytes) : '') : ''"></span>
                             <div class="ml-auto flex items-center gap-1">
                                 <button @click="clipStep(-1)" class="px-2 py-1 rounded hover:bg-white/10" title="Previous (←)">‹</button>
                                 <button @click="clipStep(1)" class="px-2 py-1 rounded hover:bg-white/10" title="Next (→)">›</button>
-                                <a :href="clipsWin.big.src" target="_blank" rel="noopener" class="px-2 py-1 rounded hover:bg-white/10" title="Open in a new tab">↗</a>
-                                <a :href="'/api/clips/' + clipsWin.big.id + '/download'" class="px-2 py-1 rounded hover:bg-white/10" title="Download">⬇</a>
+                                <a :href="clipsWin.big?.src || '#'" target="_blank" rel="noopener" class="px-2 py-1 rounded hover:bg-white/10" title="Open in a new tab">↗</a>
+                                <a :href="clipsWin.big ? '/api/clips/' + clipsWin.big.id + '/download' : '#'" class="px-2 py-1 rounded hover:bg-white/10" title="Download">⬇</a>
                                 <button @click="clipsWin.big = null" class="px-2 py-1 rounded hover:bg-white/10 text-xl leading-none" title="Close (Esc)">&times;</button>
                             </div>
                         </div>
                         <div class="flex-1 min-h-0 flex items-center justify-center" @click.self="clipsWin.big = null">
-                            <template x-if="clipsWin.big.format === 'gif'">
-                                <img :src="clipsWin.big.src" class="max-w-full max-h-full object-contain">
-                            </template>
-                            <template x-if="clipsWin.big.format !== 'gif'">
-                                <video :src="clipsWin.big.src" :key="'cb' + clipsWin.big.id" controls autoplay loop playsinline class="max-w-full max-h-full"></video>
-                            </template>
+                            <img x-show="clipsWin.big?.format === 'gif'" :src="clipsWin.big?.format === 'gif' ? clipsWin.big.src : ''" class="max-w-full max-h-full object-contain">
+                            <video id="clipBigVideo" x-show="clipsWin.big && clipsWin.big.format !== 'gif'" controls loop playsinline class="max-w-full max-h-full"></video>
                         </div>
-                    </div>
-                </template>
+                </div>
             </div>
         </div>
 
@@ -23288,10 +23336,9 @@ No metadata is changed.`)) return;
                     <div class="flex flex-wrap items-center gap-2">
                         <span class="font-bold text-gray-100">✂ Clip</span>
                         <input type="text" x-model="clipMk.title" class="flex-1 min-w-[10rem] bg-gray-900 border border-gray-700 rounded px-2 py-1 select-text" placeholder="Title">
-                        <span class="text-xs font-mono px-2 py-0.5 rounded" :class="clipLen() > 60 ? 'bg-red-900 text-red-100' : 'bg-gray-800 text-gray-300'"
-                              :title="clipLenFrames() + ' frames at ' + clipRate() + ' fps'" x-text="clipLen().toFixed(2) + ' s'"></span>
                         <button @click="clipPreview()" class="px-2 py-1 rounded text-xs" :class="clipMk.looping ? 'bg-purple-700 text-white' : 'bg-gray-700 hover:bg-gray-600'"
                                 title="Play the clip round and round (L)" x-text="clipMk.looping ? '■ Stop loop' : '▶ Loop clip'"></button>
+                        <button @click="clipClose()" class="ml-auto px-2 py-1 rounded text-xs bg-gray-700 hover:bg-red-800 text-gray-200" title="Close the clip editor (Esc) - it remembers where you were">✕ Close editor</button>
                     </div>
                     <!-- overview: the whole video; the white box is the part shown below - click or drag to move it -->
                     <div id="clipOv" class="relative h-3 rounded bg-gray-800 cursor-pointer touch-none" @pointerdown="clipDown($event, 'ov')" title="The whole video - click or drag to look elsewhere">
@@ -23378,6 +23425,22 @@ No metadata is changed.`)) return;
                             <button @click="clipStepFrames(1)" class="px-1.5 py-0.5 rounded bg-gray-800 hover:bg-gray-700" title="Forward a frame (→)">⏵</button>
                         </div>
                     </div>
+                    <!-- Length: keeps In, moves Out -->
+                    <div class="flex flex-wrap items-center gap-1 text-xs">
+                        <span class="w-12 font-semibold text-gray-300">Length</span>
+                        <input type="text" :value="clipLen().toFixed(2)" @change="clipTypedLen($event.target.value)"
+                               @keydown.enter.prevent="$event.target.blur()" @focus="$event.target.select()"
+                               :class="clipLen() > 60 ? 'border-red-500 text-red-200' : 'border-gray-700'"
+                               class="w-16 text-center font-mono bg-gray-900 border rounded px-1 py-0.5 select-text"
+                               :title="'Seconds (or m:ss) - keeps In, moves Out. ' + clipLenFrames() + ' frames at ' + clipRate() + ' fps'">
+                        <span class="text-gray-500 mr-1">s</span>
+                        <template x-for="q in [[5, '5s'], [10, '10s'], [15, '15s'], [20, '20s'], [30, '30s'], [60, '1m']]" :key="'cq' + q[0]">
+                            <button @click="clipSetLen(q[0])" class="px-2 py-0.5 rounded"
+                                    :class="Math.abs(clipLen() - q[0]) < 0.5 / clipRate() ? 'bg-blue-600 text-white' : 'bg-gray-700 hover:bg-gray-600'"
+                                    :title="'Make it ' + q[1] + ' long, from In'" x-text="q[1]"></button>
+                        </template>
+                        <span x-show="clipMk.lenNote" class="ml-1 text-yellow-400" x-text="clipMk.lenNote"></span>
+                    </div>
                     <p class="text-[11px] text-gray-500 leading-snug">
                         <b class="text-gray-400">←/→</b> a frame (Shift: 1 s, Ctrl: 10 s) · <b class="text-gray-400">I / O</b> set In / Out at the frame on screen ·
                         <b class="text-gray-400">Shift+I / O</b> go there · <b class="text-gray-400">Space</b> play · <b class="text-gray-400">L</b> loop the clip ·
@@ -23427,11 +23490,18 @@ No metadata is changed.`)) return;
                     <p x-show="clipWarn()" class="text-xs text-yellow-400" x-text="clipWarn()"></p>
                     <p x-show="clipMk.error" class="text-xs text-red-400" x-text="clipMk.error"></p>
                     <div class="flex justify-end gap-2">
-                        <button @click="clipClose()" class="px-3 py-1.5 rounded bg-gray-700 hover:bg-gray-600" title="Esc">Cancel</button>
+                        <button @click="clipClose()" class="px-3 py-1.5 rounded bg-gray-700 hover:bg-gray-600" title="Close the clip editor (Esc) - it remembers where you were">✕ Close editor</button>
                         <button @click="clipMake()" :disabled="!!(clipMk.busy || clipLen() <= 0 || clipLen() > 60)"
-                                class="px-3 py-1.5 rounded bg-blue-600 hover:bg-blue-700 text-white disabled:opacity-40" x-text="clipMk.busy ? 'Queuing…' : 'Make clip'"></button>
+                                class="px-3 py-1.5 rounded text-white disabled:opacity-40" :class="clipMk.justMade ? 'bg-green-700' : 'bg-blue-600 hover:bg-blue-700'"
+                                x-text="clipMk.busy ? 'Queuing…' : clipMk.justMade ? '✓ Queued' : 'Make ' + { webm: 'WebM', mp4: 'MP4', gif: 'GIF' }[clipMk.format]"></button>
                     </div>
-                    <p class="text-[11px] text-gray-500">Made in the background and kept in lustr - open them from 🎞 Clips in the sidebar.</p>
+                    <div x-show="clipMk.made.length" class="text-xs space-y-0.5">
+                        <div class="text-gray-400">Queued from this video:</div>
+                        <template x-for="m in clipMk.made.slice(0, 6)" :key="m.k">
+                            <div class="flex gap-2 text-green-300"><span>✓</span><span class="w-10 font-semibold" x-text="m.fmt"></span><span class="font-mono text-gray-400" x-text="m.range"></span></div>
+                        </template>
+                    </div>
+                    <p class="text-[11px] text-gray-500">The editor stays open, so you can make the same part in another format, or pick another part. Clips are made in the background - find them in 🎞 Clips in the sidebar.</p>
                 </div>
             </div>
         </div>
