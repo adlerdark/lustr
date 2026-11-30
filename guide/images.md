@@ -8,6 +8,7 @@ lustr also shows the pictures in your library folders. Each library has an **Ima
 - Sort by **Title**, **Cast**, **Most photos** or **Newest**, and tick **Favorites first**.
 - **♥** on an album marks it as a favorite.
 - Click an album to open it; **‹ Albums** (or **Esc**) goes back.
+- **♥** in the top bar (favorites only) shows only favourite albums in the list. Inside an album it shows only that album's favourite photos, and the viewer and slideshow go through just those.
 
 ## Album details
 

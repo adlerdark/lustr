@@ -8884,7 +8884,14 @@ No metadata is changed.`)) return;
                 toggleFavoritesOnly() {
                     this.favoritesOnly = !this.favoritesOnly; this.page = 1; this.fetchVideos('reset');
                     if (this.mvTabActive()) this.mvFiltersChanged();          // Movies tab: favorite movies
-                    else if (this.imgTabActive()) this.imgFiltersChanged();   // Images tab: favorite albums
+                    else if (this.imgTabActive()) {
+                        this.imgFiltersChanged();                                 // Images tab: favorite albums...
+                        if (this.img.folder) {                                    // ...and in an open album, its favorite photos
+                            Object.assign(this.img, { photoPage: 1, shown: this.imgPhotoPer() });
+                            if (this.iv.open) { if (this.imgList().length) Object.assign(this.iv, { idx: 0 }); else this.ivClose(); }
+                            this.imgCatchSizes();
+                        }
+                    }
                 },
                 
                 toggleTag(tag) {
@@ -15909,7 +15916,7 @@ No metadata is changed.`)) return;
                     try {
                         await this.imgPost('/api/images/kind', { ids: [it.id], kind: 'video' });
                         this.img.items = this.img.items.filter(x => x !== it);
-                        if (this.iv.open) { if (this.img.items.length) this.ivGo(0); else this.ivClose(); }
+                        if (this.iv.open) { if (this.imgList().length) { this.iv.idx = Math.min(this.iv.idx, this.imgList().length - 1); this.ivGo(0); } else this.ivClose(); }
                         this.imgLoadCounts();
                         this.gridStale = true;
                     } catch (e) { alert('Could not move it: ' + e.message); }
@@ -16000,13 +16007,16 @@ No metadata is changed.`)) return;
 
                 // the album's photos: all loaded (the viewer goes through every one), shown a page at a time
                 imgPhotoPer() { return parseInt(this.appSettings.imgPhotosPerPage) || 300; },
-                get imgPhotoPages() { return Math.max(1, Math.ceil(this.img.items.length / this.imgPhotoPer())); },
+                // the open album's photos as shown: all, or just the favorite ones while ♥ (favorites only) is on.
+                // The grid, its pages, the viewer and the slideshow all go through this list.
+                imgList() { return this.favoritesOnly ? this.img.items.filter(it => it.favorite) : this.img.items; },
+                get imgPhotoPages() { return Math.max(1, Math.ceil(this.imgList().length / this.imgPhotoPer())); },
                 imgPhotos() {
-                    const I = this.img, n = I.items.length, mode = this.appSettings.imgPagination, per = this.imgPhotoPer();
+                    const I = this.img, list = this.imgList(), n = list.length, mode = this.appSettings.imgPagination, per = this.imgPhotoPer();
                     const [a, b] = mode === 'all' ? [0, n] : mode === 'pages' ? [(I.photoPage - 1) * per, Math.min(n, I.photoPage * per)] : [0, Math.min(n, I.shown)];
-                    return I.items.slice(a, b).map((it, k) => [it, a + k]);
+                    return list.slice(a, b).map((it, k) => [it, a + k]);
                 },
-                imgMore() { if (this.img.shown < this.img.items.length) { this.img.shown += this.imgPhotoPer(); this.imgCatchSizes(); } },
+                imgMore() { if (this.img.shown < this.imgList().length) { this.img.shown += this.imgPhotoPer(); this.imgCatchSizes(); } },
                 imgPhotoGo(n) {
                     const p = parseInt(n);
                     this.img.pageEdit = false;
@@ -16067,7 +16077,12 @@ No metadata is changed.`)) return;
                 },
                 async imgFav(it) {
                     try { await this.imgPost('/api/images/favorite', { ids: [it.id], on: !it.favorite }); it.favorite = !it.favorite; }
-                    catch (e) { alert('Could not change it: ' + e.message); }
+                    catch (e) { alert('Could not change it: ' + e.message); return; }
+                    if (this.favoritesOnly && this.iv.open) {               // ♥ only, and it's no longer one: the viewer moves on
+                        const n = this.imgList().length;
+                        if (!n) this.ivClose();
+                        else { this.iv.idx = Math.min(this.iv.idx, n - 1); this.ivPreload(); }
+                    }
                 },
                 async imgAlbumFav(a, on = null) {        // an album card, or the open album (no card given)
                     const folder = a ? a.folder : this.img.folder;
@@ -16247,7 +16262,7 @@ No metadata is changed.`)) return;
                 },
 
                 // ----- the viewer -----
-                ivCur() { return this.img.items[this.iv.idx]; },
+                ivCur() { return this.imgList()[this.iv.idx]; },
                 ivOpen(idx) {
                     Object.assign(this.iv, { open: true, idx, z: 1, x: 0, y: 0, pts: {}, drag: null, pinch: null });
                     this.ivPreload();
@@ -16258,15 +16273,15 @@ No metadata is changed.`)) return;
                     if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
                 },
                 ivGo(d) {
-                    const n = this.img.items.length;
+                    const n = this.imgList().length;
                     if (!n) return;
                     Object.assign(this.iv, { idx: (this.iv.idx + d + n) % n, z: 1, x: 0, y: 0 });
                     this.imgFollow(this.iv.idx);                                  // the grid keeps up
                     this.ivPreload();
                 },
                 ivPreload() {
-                    const n = this.img.items.length;
-                    for (const d of [1, -1, 2]) { const it = this.img.items[(this.iv.idx + d + n) % n]; if (it && it.kind !== 'video') new Image().src = this.imgFile(it); }
+                    const list = this.imgList(), n = list.length;
+                    for (const d of [1, -1, 2]) { const it = list[(this.iv.idx + d + n) % n]; if (it && it.kind !== 'video') new Image().src = this.imgFile(it); }
                 },
                 ivSlideshow() {
                     if (this.iv.slide) { clearInterval(this.iv.slide); this.iv.slide = null; return; }
@@ -17757,10 +17772,10 @@ No metadata is changed.`)) return;
                                 <div class="flex flex-wrap items-center gap-3 text-sm">
                                     <button @click="imgBack()" class="px-2 py-1 rounded bg-gray-800 hover:bg-gray-700 text-gray-300" title="Back to the albums (Esc)">‹ Albums</button>
                                     <h2 class="text-lg font-bold truncate max-w-[50vw]" x-text="img.name" :title="img.folder"></h2>
-                                    <span class="text-gray-500" x-text="img.items.length + ' photos'"></span>
+                                    <span class="text-gray-500" x-text="favoritesOnly ? imgList().length + ' of ' + img.items.length + ' photos (♥ favorites only)' : img.items.length + ' photos'"></span>
                                     <button @click="imgAlbumFav(null)" class="text-xl leading-none" :class="img.favorite ? 'text-red-400' : 'text-gray-500 hover:text-red-300'" title="Favorite album">&#9829;</button>
                                     <button @click="imgEditOpen([img.folder])" class="px-3 py-1 rounded bg-gray-800 hover:bg-gray-700 text-gray-300" title="Title, cast, tags, linked videos">Edit details…</button>
-                                    <button x-show="img.items.length" @click="ivOpen(0); ivSlideshow()" class="px-3 py-1 rounded bg-gray-800 hover:bg-gray-700 text-gray-300">▶ Slideshow</button>
+                                    <button x-show="imgList().length" @click="ivOpen(0); ivSlideshow()" class="px-3 py-1 rounded bg-gray-800 hover:bg-gray-700 text-gray-300">▶ Slideshow</button>
                                     <span x-show="img.msg" class="text-xs text-gray-400" x-text="img.msg"></span>
                                     <template x-if="appSettings.imgPagination === 'pages' && imgPhotoPages > 1">
                                         <div class="flex items-center gap-1 ml-auto">
@@ -17815,9 +17830,10 @@ No metadata is changed.`)) return;
                                 <div style="flex-grow: 1000000"></div>
                             </div>
                             <div class="py-4 text-center text-sm text-gray-500">
-                                <button x-show="appSettings.imgPagination === 'button' && img.shown < img.items.length" @click="imgMore()"
-                                        class="px-4 py-2 rounded bg-gray-700 hover:bg-gray-600 text-white" x-text="'Load more (' + (img.items.length - img.shown) + ' to go)'"></button>
-                                <span x-show="appSettings.imgPagination === 'scroll' && img.shown < img.items.length" x-text="(img.items.length - img.shown) + ' more below'"></span>
+                                <button x-show="appSettings.imgPagination === 'button' && img.shown < imgList().length" @click="imgMore()"
+                                        class="px-4 py-2 rounded bg-gray-700 hover:bg-gray-600 text-white" x-text="'Load more (' + (imgList().length - img.shown) + ' to go)'"></button>
+                                <span x-show="appSettings.imgPagination === 'scroll' && img.shown < imgList().length" x-text="(imgList().length - img.shown) + ' more below'"></span>
+                                <span x-show="favoritesOnly && img.items.length && !imgList().length">No favorite photos in this album - ♥ in the top bar shows them all.</span>
                             </div>
                         </div>
                     </div>
@@ -18886,7 +18902,7 @@ No metadata is changed.`)) return;
             </template>
             <div class="absolute top-0 inset-x-0 flex items-center gap-3 px-4 py-2 bg-gradient-to-b from-black/70 to-transparent text-sm text-gray-200 pointer-events-none">
                 <span class="truncate" x-text="ivCur()?.filename"></span>
-                <span class="text-gray-400 whitespace-nowrap" x-text="(iv.idx + 1) + ' / ' + img.items.length"></span>
+                <span class="text-gray-400 whitespace-nowrap" x-text="(iv.idx + 1) + ' / ' + imgList().length + (favoritesOnly ? ' ♥' : '')"></span>
                 <div class="ml-auto flex items-center gap-1 pointer-events-auto">
                     <button @click="imgFav(ivCur())" class="px-2 py-1 rounded hover:bg-white/10 text-lg leading-none" :class="ivCur()?.favorite ? 'text-red-400' : 'text-gray-300'" title="Favorite (S)">&#9829;</button>
                     <button @click="imgSetCover(ivCur())" class="px-2 py-1 rounded hover:bg-white/10" title="Use as the album's cover">Cover</button>
