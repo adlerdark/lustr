@@ -66,7 +66,19 @@ When something doesn't work, **Settings → Maintenance → Problem report** mak
 - **Error IDs**: when something goes wrong on the server, the message on screen ends with an error ID such as `(error ID 3fa91c)`. The same ID is in the report, next to the details.
 - **Logging**: *Normal* is the default. *Detailed* adds the small steps (each file a scan looks at, playback progress, transcoder output); turn it on, make the problem happen again, make the report, then switch back. *Problems only* logs just warnings and errors. You can also set it with the `LUSTR_LOG_LEVEL` environment variable.
 
-The log itself is `logs/lustr.log` in lustr's data folder (kept to about 25 MB), and `docker logs lustr` shows the same lines.
+The log itself is `logs/lustr.log` in lustr's data folder, and `docker logs lustr` shows the same lines.
+
+**How big the logs get:** `lustr.log` starts a new file at 5 MB and keeps the 5 before it (30 MB at most); `ffmpeg.log` keeps 15 MB at most. Older lines are deleted by themselves. Docker keeps its own copy for `docker logs`, and that one is only limited if your stack says so: the stack in the install instructions has
+
+```yaml
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+```
+
+If yours doesn't (stacks made before it was added), add those lines under `container_name: lustr` and update the stack; otherwise Docker's copy keeps growing for as long as the container exists.
 
 ## Import and export
 
