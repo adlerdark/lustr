@@ -288,6 +288,82 @@ def index_rebuild(model=Depends(get_model)):
 
 
 # ---------------------------------------------------------------------------
+# the subtitle editor (captions.read_cues / save_cues / revert)
+@router.get('/cues')
+def get_cues(path: str = Query(...), file: Optional[str] = None, model=Depends(get_model)):
+    """One track's lines for the editor (file: which one, else the first), and the video's tracks."""
+    try:
+        conn = _conn()
+        cid = cache_id_of(conn, path)
+        tr = captions.tracks(cid)
+        out = {'success': True, 'cache_id': cid, 'tracks': tr, 'file': None, 'cues': [],
+               'other_file': None, 'langs': captions.LANG_NAMES}
+        if not tr:
+            other = _other_version_tracks(conn, path)                   # the player borrows these: say whose they are
+            out['other_file'] = other[0]['other_file'] if other else None
+            return out
+        t = next((t for t in tr if t['file'] == file), tr[0])
+        out.update(file=t['file'], lang=t['lang'], edited=t['edited'], source=t['source'],
+                   cues=captions.read_cues(cid, t['file']))
+        return out
+    except Exception as e:
+        return _err(e)
+
+
+class CuesBody(BaseModel):
+    path: str
+    file: Optional[str] = None       # None: a new track made by hand, in lang
+    lang: Optional[str] = None
+    cues: list = []
+
+
+@router.post('/cues')
+def save_cues(body: CuesBody, model=Depends(get_model)):
+    try:
+        conn = _conn()
+        cid = cache_id_of(conn, body.path)
+        f = captions.save_cues(cid, body.file, body.cues, body.lang)
+        sync_one(body.path, cid, conn)                                   # the CC badge and the subtitle search
+        return {'success': True, 'file': f, 'tracks': captions.tracks(cid), 'cues': captions.read_cues(cid, f)}
+    except Exception as e:
+        return _err(e)
+
+
+class TrackBody(BaseModel):
+    path: str
+    file: str
+
+
+@router.post('/revert')
+def revert_track(body: TrackBody, model=Depends(get_model)):
+    """An edited track back to how it was made."""
+    try:
+        conn = _conn()
+        cid = cache_id_of(conn, body.path)
+        if not captions.revert(cid, body.file):
+            return {'success': False, 'error': 'This track has no edits to undo'}
+        sync_one(body.path, cid, conn)
+        return {'success': True, 'file': body.file, 'tracks': captions.tracks(cid), 'cues': captions.read_cues(cid, body.file)}
+    except Exception as e:
+        return _err(e)
+
+
+@router.get('/export')
+def export_track(path: str = Query(...), file: str = Query(...), model=Depends(get_model)):
+    """A track as an .srt download, named after the video ('Video.en.srt')."""
+    from urllib.parse import quote
+    from fastapi.responses import Response
+    try:
+        cid = cache_id_of(_conn(), path)
+        e = captions._entry(cid, file) or {}
+        name = f"{os.path.splitext(os.path.basename(path))[0]}.{e.get('lang') or 'und'}.srt"
+        return Response(captions.to_srt(captions.read_cues(cid, file)), media_type='application/x-subrip; charset=utf-8',
+                        headers={'Content-Disposition': f"attachment; filename*=UTF-8''{quote(name)}"})
+    except Exception as e:
+        return _err(e)
+
+
+# ---------------------------------------------------------------------------
 # the subtitle search (subtitle_search.py): what's said in the videos
 def _visible(conn, ts, library='All Videos', video_id=None):
     """[(video_id, path)] of the videos you can see (library, your display filter) whose captions match."""

@@ -17,6 +17,7 @@ libraries a little at a time. No FastAPI imports.
 import json
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -65,7 +66,7 @@ NICE = 15
 LANG_NAMES = {'en': 'English', 'de': 'Deutsch', 'fr': 'Français', 'es': 'Español', 'it': 'Italiano', 'pt': 'Português',
               'nl': 'Nederlands', 'ru': 'Русский', 'ja': '日本語', 'zh': '中文', 'ko': '한국어', 'cs': 'Čeština',
               'hu': 'Magyar', 'pl': 'Polski', 'sv': 'Svenska', 'da': 'Dansk', 'no': 'Norsk', 'fi': 'Suomi', 'und': 'Unknown'}
-SOURCE_LABELS = {'whisper': 'auto', 'embedded': 'from the file', 'sidecar': 'subtitle file'}
+SOURCE_LABELS = {'whisper': 'auto', 'embedded': 'from the file', 'sidecar': 'subtitle file', 'manual': 'by hand'}
 
 
 # ---------------------------------------------------------------------------
@@ -191,8 +192,10 @@ def tracks(cache_id):
             continue
         lang = i.get('lang') or 'und'
         label = LANG_NAMES.get(lang, lang) + (f" ({SOURCE_LABELS.get(i.get('source'), i.get('source'))})" if i.get('source') else '')
+        if i.get('edited'):
+            label += ' ✎'
         out.append({'lang': lang, 'label': label, 'source': i.get('source'), 'file': i['file'], 'model': i.get('model'),
-                    'src': f"/cache/{cache_id}/{i['file']}?v={int(os.path.getmtime(p))}"})
+                    'edited': bool(i.get('edited')), 'src': f"/cache/{cache_id}/{i['file']}?v={int(os.path.getmtime(p))}"})
     return out
 
 
@@ -205,10 +208,12 @@ def remove(cache_id, file=None):
     n, keep = 0, []
     for i in _read_index(cache_id):
         if file is None or i.get('file') == file:
-            try:
-                os.remove(os.path.join(folder(cache_id), i.get('file', '')))
-            except OSError:
-                pass
+            for f in (i.get('file', ''), i.get('original')):          # an edited track: its original too
+                try:
+                    if f:
+                        os.remove(os.path.join(folder(cache_id), f))
+                except OSError:
+                    pass
             n += 1
         else:
             keep.append(i)
@@ -220,6 +225,114 @@ def remove(cache_id, file=None):
         except OSError:
             pass
     return n
+
+
+# ---------------------------------------------------------------------------
+# editing (the subtitle editor in the player)
+# ---------------------------------------------------------------------------
+# The first save of a track keeps its original next to it (<file>.orig) and marks it edited in
+# captions.json: making captions again (Whisper, subtitle files) leaves an edited track alone,
+# and Revert puts the original back. A video without captions can get a track made by hand
+# (captions.<lang>.manual.vtt).
+MAX_CUES = 20000
+MAX_TEXT = 1000
+
+
+def _entry(cache_id, file):
+    return next((i for i in _read_index(cache_id) if i.get('file') == file), None)
+
+
+def is_edited(cache_id, file):
+    e = _entry(cache_id, file)
+    return bool(e and e.get('edited'))
+
+
+def read_cues(cache_id, file):
+    """A track's lines for the editor -> [{start, end, text}] (a line's own line breaks kept)."""
+    if not _entry(cache_id, file):
+        raise FileNotFoundError('No such captions: ' + str(file))
+    import subtitle_search
+    with open(os.path.join(folder(cache_id), file), encoding='utf-8', errors='replace') as fh:
+        return [{'start': s, 'end': e, 'text': t} for s, e, t in subtitle_search.parse_vtt(fh.read(), keep_breaks=True)]
+
+
+def clean_cues(cues):
+    """The editor's lines -> [(start, end, text)] in time order. Empty lines are dropped; a line that ends
+    before it starts is refused (ValueError naming it)."""
+    if not isinstance(cues, list) or len(cues) > MAX_CUES:
+        raise ValueError('Too many lines')
+    out = []
+    for n, c in enumerate(cues, 1):
+        try:
+            start, end = round(float(c.get('start')), 3), round(float(c.get('end')), 3)
+        except (TypeError, ValueError, AttributeError):
+            raise ValueError(f'Line {n}: its times are not numbers')
+        text = str(c.get('text') or '').replace('\r\n', '\n').replace('\r', '\n')
+        text = re.sub(r'\n\s*\n+', '\n', text).replace('-->', '->').strip()[:MAX_TEXT]
+        if not text:
+            continue
+        if start < 0 or end <= start:
+            raise ValueError(f'Line {n} ("{text[:40]}") ends before it starts')
+        out.append((start, end, text))
+    out.sort(key=lambda x: (x[0], x[1]))
+    return out
+
+
+def save_cues(cache_id, file, cues, lang=None):
+    """Write the editor's lines to a track (file None: a new track by hand in `lang`). -> the track's file"""
+    lines = clean_cues(cues)
+    d = folder(cache_id)
+    items = _read_index(cache_id)
+    if file is None:
+        lang = _lang2(lang or 'und') or 'und'
+        file = f'captions.{lang}.manual.vtt'
+        if any(i.get('file') == file for i in items):
+            raise ValueError(f'There is already a track made by hand in {LANG_NAMES.get(lang, lang)}')
+        os.makedirs(d, exist_ok=True)
+        items.append({'file': file, 'lang': lang, 'source': 'manual', 'model': None,
+                      'created': datetime.now().isoformat(timespec='seconds')})
+    e = next((i for i in items if i.get('file') == file), None)
+    if not e:
+        raise FileNotFoundError('No such captions: ' + str(file))
+    path = os.path.join(d, file)
+    if e.get('source') != 'manual' and not e.get('edited'):
+        orig = file + '.orig'
+        if os.path.exists(path):
+            shutil.copy2(path, os.path.join(d, orig))
+            e['original'] = orig
+        e['edited'] = True
+    e['edited_at'] = datetime.now().isoformat(timespec='seconds')
+    esc = lambda t: t.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')    # WebVTT text
+    write_vtt([(a, b_, esc(t)) for a, b_, t in lines], path)
+    _write_index(cache_id, items)
+    return file
+
+
+def revert(cache_id, file):
+    """An edited track back to how it was made. -> True when it was"""
+    items = _read_index(cache_id)
+    e = next((i for i in items if i.get('file') == file), None)
+    if not e or not e.get('edited'):
+        return False
+    orig = e.get('original')
+    if orig and os.path.exists(os.path.join(folder(cache_id), orig)):
+        os.replace(os.path.join(folder(cache_id), orig), os.path.join(folder(cache_id), file))
+    for k in ('edited', 'original', 'edited_at'):
+        e.pop(k, None)
+    _write_index(cache_id, items)
+    return True
+
+
+def srt_time(s):
+    return vtt_time(s).replace('.', ',')
+
+
+def to_srt(cues):
+    """[{start, end, text}] -> SRT text."""
+    out = []
+    for n, c in enumerate(cues, 1):
+        out += [str(n), f"{srt_time(c['start'])} --> {srt_time(c['end'])}", c['text'], '']
+    return '\n'.join(out)
 
 
 # ---------------------------------------------------------------------------
@@ -346,6 +459,9 @@ def use_existing(path, cache_id):
     for i, (sub, lang) in enumerate(sidecars(path)):
         lang = _lang2(lang)
         name = f'captions.{lang}.sidecar{i or ""}.vtt'
+        if is_edited(cache_id, name):                     # your edits stay (Revert in the editor to read the file again)
+            n += 1
+            continue
         try:
             with open(sub, encoding='utf-8', errors='replace') as fh:
                 text = fh.read()
@@ -359,6 +475,9 @@ def use_existing(path, cache_id):
     for idx, lang, codec in embedded(path):
         lang = _lang2(lang)
         name = f'captions.{lang}.embedded{idx}.vtt'
+        if is_edited(cache_id, name):
+            n += 1
+            continue
         out = os.path.join(d, name)
         r = subprocess.run(['nice', '-n', str(NICE), 'ffmpeg', '-hide_banner', '-v', 'error', '-nostdin', '-y', '-i', path,
                             '-map', f'0:s:{idx}', '-f', 'webvtt', out], capture_output=True, timeout=600, env=transcoder.ENV)
@@ -416,6 +535,9 @@ def transcribe(path, cache_id, settings, progress=None, stop=None):
     lang = getattr(info, 'language', None) or 'und'
     lines = clean_segments(raw)
     name = f'captions.{lang}.whisper.vtt'
+    if is_edited(cache_id, name):                         # your edited version stays; Revert in the editor to replace it
+        print(f'[captions] kept the edited {name} of {os.path.basename(path)}; the new captions were not saved')
+        return lang, 0
     os.makedirs(folder(cache_id), exist_ok=True)
     write_vtt(lines, os.path.join(folder(cache_id), name))
     _add_track(cache_id, name, lang, 'whisper', model_name)

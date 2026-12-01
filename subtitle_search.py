@@ -22,7 +22,7 @@ import captions
 TABLE = 'caption_lines'
 STATE = 'caption_lines_state'
 TEXT_COL = 4                                     # highlight() column: video_id, start, end, lang, text
-SOURCE_ORDER = {'edited': 0, 'sidecar': 1, 'embedded': 2, 'whisper': 3}
+SOURCE_ORDER = {'manual': 0, 'sidecar': 1, 'embedded': 2, 'whisper': 3}       # an edited track comes first of all
 
 
 # ---------- schema ----------
@@ -45,8 +45,9 @@ def _secs(m):
     return int(h or 0) * 3600 + int(mi) * 60 + int(s) + int(ms.ljust(3, '0')) / 1000
 
 
-def parse_vtt(text):
-    """WebVTT (or SRT) text -> [(start, end, text)]: tags dropped, a cue's lines joined with a space."""
+def parse_vtt(text, keep_breaks=False):
+    """WebVTT (or SRT) text -> [(start, end, text)]: tags dropped, a cue's lines joined with a space
+    (keep_breaks: with a line break, for the editor)."""
     text = (text or '').lstrip('﻿').replace('\r\n', '\n').replace('\r', '\n')
     out = []
     for block in re.split(r'\n\s*\n', text):
@@ -58,9 +59,10 @@ def parse_vtt(text):
         ma, mb = _TIME.search(a), _TIME.search(b)
         if not (ma and mb):
             continue
-        t = ' '.join(_TAG.sub('', l).strip() for l in lines[k + 1:])
-        t = re.sub(r'\s+', ' ', t.replace('&nbsp;', ' ').replace('&amp;', '&').replace('&lt;', '<')
-                   .replace('&gt;', '>')).strip()
+        t = '\n'.join(_TAG.sub('', l).strip() for l in lines[k + 1:])
+        t = t.replace('&nbsp;', ' ').replace('&amp;', '&').replace('&lt;', '<').replace('&gt;', '>')
+        t = '\n'.join(re.sub(r'[ \t]+', ' ', l).strip() for l in t.split('\n') if l.strip()) if keep_breaks \
+            else re.sub(r'\s+', ' ', t).strip()
         if t:
             out.append((round(_secs(ma), 3), round(_secs(mb), 3), t))
     return out
@@ -71,7 +73,7 @@ def pick_tracks(cache_id):
     best = {}
     for t in captions.tracks(cache_id):
         lang = t.get('lang') or 'und'
-        rank = SOURCE_ORDER.get(t.get('source'), 9)
+        rank = -1 if t.get('edited') else SOURCE_ORDER.get(t.get('source'), 9)
         if lang not in best or rank < best[lang][0]:
             best[lang] = (rank, t['file'])
     return [(f, lang) for lang, (_, f) in sorted(best.items())]

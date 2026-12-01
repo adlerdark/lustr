@@ -24,6 +24,27 @@ In the library search box, `said:hello` or `said:"hello there"` finds the same v
 
 Only videos with captions can be found. When a video's captions are made, replaced or removed, the search follows straight away. Whisper's captions can mishear names and unusual words.
 
+## Editing subtitles
+
+**✎ Subtitles** in the player's top bar opens the editor under the video, which keeps playing above it.
+
+- **The list:** every line, with the one being spoken highlighted and followed (untick **Follow the video** to stop that). Click a line to edit it, and the video jumps there. **↑ / ↓** go through the lines.
+- **The selected line:**
+  - Type in its text.
+  - Change its **Start** and **End** by typing a time (`1:02.500`), with **− / +** (0.1 s), or with **= playhead**. **I / O** set them from the playhead too.
+  - **▶ Play line** plays just that line.
+  - **✂ Split at playhead** makes two lines: the first ends at the playhead, and the text splits at the cursor.
+  - **⤓ Join with next** makes this line and the next one into one. **Delete line** removes it.
+- **+ Line at playhead** adds a new line.
+- **Find and replace** works in this track: **Next** finds the next line, and **Replace all** changes every match. This is good for a name Whisper keeps getting wrong.
+- **Shift all** moves every line earlier (`-0.8`) or later (`1.5`) when the captions are out of sync.
+- **Save** keeps the changes. The player shows them straight away, and [Subtitle search](#searching-whats-said) finds the new words. A line left empty is dropped. Lines that end before they start show in red and have to be fixed first.
+- **Your original is kept:**
+  - The first save of a track keeps its original copy, and **↺ Revert** brings it back.
+  - An edited track is marked ✎ in the CC menu. Making captions again (Whisper, or reading subtitle files) leaves it alone, so Revert first if you want new ones.
+- **⬇ .srt** downloads the saved track as an `.srt` file named after the video. lustr never changes the files in your library: to keep the subtitles with the video, put that file next to it yourself.
+- **A video without captions** can get a track written by hand: pick the language and **Start a track by hand**.
+
 ## How captions look
 
 **Settings → Captions → How captions look** sets the look for everyone, in both players:

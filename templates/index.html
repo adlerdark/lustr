@@ -647,6 +647,10 @@
                 infoCaptions: [],              // File Info: the open video's caption tracks
                 infoClips: [],                 // File Info: clips made from the open video
                 chapterJob: null, chapterJobTimer: null,   // Settings: import chapters from all videos
+                // subtitle editor, docked under the video like the clip editor (captions.py read_cues / save_cues / revert)
+                subEd: { open: false, path: '', tracks: [], file: null, lang: '', source: '', edited: false, cues: [], saved: '[]', sel: -1, active: -1,
+                         now: 0, follow: true, stopAt: null, caret: null, find: '', repl: '', shift: '', newLang: 'en', creating: false, other: null,
+                         langs: {}, busy: false, error: '', msg: '' },
                 clipMk: { open: false, path: '', video: null, title: '', start: 0, end: 10, dur: 0, format: 'webm', size: 720, fps: 0,
                           shape: 'original', cx: 0.5, cy: 0.5, audio: true, quality: 'standard', busy: false, error: '', thumb: '', w: 0, h: 0,
                           rate: 30, now: 0, v0: 0, v1: 30, tw: 0, drag: null, pending: null, looping: false, hadLoop: false,
@@ -14086,7 +14090,8 @@ No metadata is changed.`)) return;
                     const tag = (e.target && e.target.tagName) || '';
                     if (e.key === 'Escape') {
                         e.preventDefault();
-                        if (this.clipMk.open) this.clipClose();                  // the clip editor first
+                        if (this.subEd.open) this.seClose();                     // the subtitle editor first (asks about unsaved changes)
+                        else if (this.clipMk.open) this.clipClose();             // the clip editor first
                         else if (this.np.mk.open) this.np.mk.open = false;       // the marker form, then the list
                         else if (this.np.panel) this.np.panel = false;
                         else if (!document.fullscreenElement) this.npClose();
@@ -14095,6 +14100,7 @@ No metadata is changed.`)) return;
                     if (!p || ['INPUT', 'TEXTAREA', 'SELECT'].includes(tag)) return;
                     if ((e.key === ' ' || e.key === 'Enter') && tag === 'BUTTON') return;      // a focused control handles it
                     if (this.clipMk.open && this.clipKey(e)) { e.preventDefault(); return; }   // the clip editor's frame keys
+                    if (this.subEd.open && this.seKey(e)) { e.preventDefault(); return; }      // the subtitle editor's keys
                     const dur = p.duration() || 0, now = p.currentTime() || 0;
                     const seek = x => p.currentTime(Math.max(0, dur ? Math.min(dur - 0.5, x) : x));
                     const step = e.shiftKey ? 5 : (e.ctrlKey || e.altKey) ? 60 : 10;
@@ -14136,6 +14142,7 @@ No metadata is changed.`)) return;
                     if (sv) sv.innerHTML = '';
                     np.stripReady = false;
                     if (this.clipMk.open) this.clipClose();       // remembers where it was, for this video
+                    if (this.subEd.open) this.seShut();
                     window.lustrNP.cues = null;
                     np.open = false;
                     TimerManager.videoPlaying(false);
@@ -14158,6 +14165,7 @@ No metadata is changed.`)) return;
                 },
 
                 npClose() {
+                    if (this.subEd.open && this.seDirty() && !confirm('Close the video and lose your unsaved subtitle changes?')) return;
                     this.npOpenSeq = (this.npOpenSeq || 0) + 1;                   // a video still opening doesn't come back
                     if (!this.np.open) return;
                     this.npTeardown();
@@ -14229,9 +14237,254 @@ No metadata is changed.`)) return;
                 },
                 // open the editor on the new player's video: where you left it on this video, else the A-B loop if set,
                 // else 10 s from now (a new A-B loop set since beats where you left it)
+                // ----- subtitle editor (routes/captions.py /cues, /revert, /export) -----
+                seCue(c) { return { id: ++this._seId || (this._seId = 1), start: +c.start, end: +c.end, text: c.text || '' }; },
+                seJson() { return JSON.stringify(this.subEd.cues.map(c => [c.start, c.end, c.text])); },
+                seDirty() { return this.subEd.open && (this.subEd.creating ? this.subEd.cues.length > 0 : this.seJson() !== this.subEd.saved); },
+                async seOpen() {
+                    const np = this.np;
+                    if (!np.data || !np.video) return;
+                    if (this.clipMk.open) this.clipClose();                        // one editor under the video at a time
+                    Object.assign(this.subEd, { open: true, path: np.video.path, sel: -1, active: -1, error: '', msg: '', find: '', repl: '', shift: '', stopAt: null });
+                    await this.seLoad(null);
+                    clearInterval(this._seTimer);
+                    this._seTimer = setInterval(() => this.seTick(), 200);
+                },
+                async seLoad(file) {
+                    const E = this.subEd;
+                    E.busy = true;
+                    try {
+                        const r = await (await fetch('/api/captions/cues?' + new URLSearchParams(file ? { path: E.path, file } : { path: E.path }))).json();
+                        if (!r.success) throw new Error(r.error || 'could not load the captions');
+                        this.seTake(r);
+                        E.other = r.other_file || null;
+                        E.langs = r.langs || {};
+                    } catch (e) { E.error = e.message; }
+                    E.busy = false;
+                },
+                // a track from the server: the editor's lines and what's saved
+                seTake(r) {
+                    const E = this.subEd;
+                    const t = (r.tracks || []).find(x => x.file === r.file) || {};
+                    Object.assign(E, { tracks: r.tracks || [], file: r.file || null, lang: t.lang || r.lang || '', source: t.source || r.source || '',
+                                       edited: !!t.edited, creating: false, cues: (r.cues || []).map(c => this.seCue(c)), sel: -1, active: -1 });
+                    E.saved = this.seJson();
+                },
+                async seSwitch(file) {
+                    if (file === this.subEd.file) return;
+                    if (this.seDirty() && !confirm('Switch tracks and lose your unsaved changes?')) { this.subEd.file = this.subEd.file; return; }
+                    await this.seLoad(file);
+                },
+                // close; false when you keep unsaved changes
+                seClose() {
+                    if (this.seDirty() && !confirm('Close the subtitle editor and lose your unsaved changes?')) return false;
+                    this.seShut();
+                    return true;
+                },
+                seShut() {
+                    clearInterval(this._seTimer);
+                    this._seTimer = null;
+                    Object.assign(this.subEd, { open: false, cues: [], saved: '[]', creating: false, stopAt: null });
+                },
+                // 5 times a second: the line being spoken (and scrolling to it), and stopping at the end of "play this line"
+                seTick() {
+                    const E = this.subEd, p = this.npPlayer();
+                    if (!E.open || !p) return;
+                    const now = E.now = +(p.currentTime() || 0);
+                    if (E.stopAt !== null && now >= E.stopAt) { p.pause(); E.stopAt = null; }
+                    let a = -1;
+                    for (let i = 0; i < E.cues.length; i++) { const c = E.cues[i]; if (c.start <= now && now < c.end) { a = i; break; } if (c.start > now) break; }
+                    if (a !== E.active) {
+                        E.active = a;
+                        if (a >= 0 && E.follow && !p.paused()) this.seScrollTo(a);
+                    }
+                },
+                seScrollTo(i) {
+                    const c = this.subEd.cues[i];
+                    this.$nextTick(() => { const el = c && document.getElementById('se-row-' + c.id); if (el) el.scrollIntoView({ block: 'nearest' }); });
+                },
+                seSelect(i, seek = true) {
+                    const E = this.subEd, c = E.cues[i];
+                    if (!c) return;
+                    E.sel = i;
+                    E.caret = null;
+                    if (seek) { const p = this.npPlayer(); if (p) p.currentTime(c.start); }
+                    this.seScrollTo(i);
+                },
+                seCur() { return this.subEd.cues[this.subEd.sel] || null; },
+                seFmt(t) {
+                    const ms = Math.max(0, Math.round((+t || 0) * 1000)), h = Math.floor(ms / 3600000), m = Math.floor(ms / 60000) % 60;
+                    const sec = String(Math.floor(ms / 1000) % 60).padStart(2, '0') + '.' + String(ms % 1000).padStart(3, '0');
+                    return (h ? h + ':' + String(m).padStart(2, '0') : String(m)) + ':' + sec;
+                },
+                // '1:02.5', '1:02:03.250', '62.5' -> seconds (null when it isn't a time)
+                seParse(v) {
+                    const parts = String(v || '').trim().replace(',', '.').split(':');
+                    if (!parts[0] || parts.length > 3 || parts.some(x => x === '' || isNaN(+x))) return null;
+                    return Math.round(parts.reduce((acc, x) => acc * 60 + +x, 0) * 1000) / 1000;
+                },
+                // keep the lines in time order (the selected one stays selected)
+                seResort() {
+                    const E = this.subEd, cur = this.seCur();
+                    E.cues.sort((a, b) => a.start - b.start || a.end - b.end);
+                    if (cur) E.sel = E.cues.indexOf(cur);
+                },
+                seSetTime(which, v) {
+                    const c = this.seCur(), t = this.seParse(v);
+                    if (!c) return;
+                    if (t === null) { this.subEd.msg = 'Times look like 1:02.500 or 1:02:03.250'; return; }
+                    c[which] = t;
+                    this.seResort();
+                },
+                seNudge(which, d) { const c = this.seCur(); if (c) { c[which] = Math.max(0, Math.round((c[which] + d) * 1000) / 1000); this.seResort(); } },
+                seSetIn() { const c = this.seCur(); if (c) { c.start = Math.round(this.subEd.now * 1000) / 1000; this.seResort(); } },
+                seSetOut() { const c = this.seCur(); if (c) c.end = Math.round(this.subEd.now * 1000) / 1000; },
+                sePlayLine() {
+                    const c = this.seCur(), p = this.npPlayer();
+                    if (!c || !p) return;
+                    p.currentTime(c.start);
+                    this.subEd.stopAt = c.end;
+                    p.play();
+                },
+                seAdd() {
+                    const E = this.subEd, at = Math.round(E.now * 1000) / 1000;
+                    const next = E.cues.find(c => c.start > at + 0.3);
+                    const c = this.seCue({ start: at, end: next ? Math.min(at + 2, next.start) : at + 2, text: '' });
+                    E.cues.push(c);
+                    E.sel = E.cues.length - 1;
+                    this.seResort();
+                    this.seScrollTo(E.sel);
+                    this.$nextTick(() => document.getElementById('se-text')?.focus());
+                },
+                seDelete() {
+                    const E = this.subEd;
+                    if (E.sel < 0) return;
+                    E.cues.splice(E.sel, 1);
+                    E.sel = Math.min(E.sel, E.cues.length - 1);
+                },
+                // split the selected line at the playhead; the text at the cursor (or halfway, between words)
+                seSplit() {
+                    const E = this.subEd, c = this.seCur();
+                    if (!c) return;
+                    const at = Math.round(E.now * 1000) / 1000;
+                    if (at <= c.start + 0.05 || at >= c.end - 0.05) { E.msg = 'Move the playhead inside the line to split it there.'; return; }
+                    let k = E.caret;
+                    if (k === null || k <= 0 || k >= c.text.length) {
+                        const mid = Math.floor(c.text.length / 2), sp = c.text.indexOf(' ', mid);
+                        k = sp > 0 ? sp : c.text.lastIndexOf(' ', mid);
+                    }
+                    const a = k > 0 ? c.text.slice(0, k).trim() : c.text, b = k > 0 ? c.text.slice(k).trim() : '';
+                    const d = this.seCue({ start: at, end: c.end, text: b });
+                    Object.assign(c, { end: at, text: a });
+                    E.cues.splice(E.sel + 1, 0, d);
+                    E.caret = null;
+                },
+                seMerge() {
+                    const E = this.subEd, c = this.seCur(), n = E.cues[E.sel + 1];
+                    if (!c || !n) return;
+                    Object.assign(c, { end: Math.max(c.end, n.end), text: (c.text + ' ' + n.text).trim() });
+                    E.cues.splice(E.sel + 1, 1);
+                },
+                seBad(c) { return !(c.end > c.start) || !String(c.text || '').trim(); },
+                seProblems() { return this.subEd.cues.filter(c => !(c.end > c.start)).length; },
+                // find & replace in this track (whole text, ignoring case)
+                seFindRe() {
+                    const f = this.subEd.find;
+                    return f ? new RegExp(f.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi') : null;
+                },
+                seMatches() { const re = this.seFindRe(); return re ? this.subEd.cues.filter(c => c.text.search(re) >= 0).length : 0; },
+                seFindNext() {
+                    const E = this.subEd, re = this.seFindRe(), n = E.cues.length;
+                    if (!re || !n) return;
+                    for (let k = 1; k <= n; k++) {
+                        const i = (E.sel + k + n) % n;
+                        if (E.cues[i].text.search(re) >= 0) { this.seSelect(i); return; }
+                    }
+                    E.msg = 'Not found in this track.';
+                },
+                seReplaceAll() {
+                    const E = this.subEd, re = this.seFindRe();
+                    if (!re) return;
+                    let n = 0;
+                    for (const c of E.cues) { const t = c.text.replace(re, E.repl); if (t !== c.text) { c.text = t; n++; } }
+                    E.msg = n ? `Replaced in ${n} line${n === 1 ? '' : 's'} - not saved yet.` : 'Not found in this track.';
+                },
+                // every line earlier / later (captions out of sync)
+                seShiftAll() {
+                    const E = this.subEd, d = parseFloat(String(E.shift).replace(',', '.'));
+                    if (!d || isNaN(d)) { E.msg = 'Type how many seconds, e.g. 1.5 or -0.8'; return; }
+                    for (const c of E.cues) {
+                        c.start = Math.max(0, Math.round((c.start + d) * 1000) / 1000);
+                        c.end = Math.max(c.start + 0.1, Math.round((c.end + d) * 1000) / 1000);
+                    }
+                    E.msg = `Every line moved ${d > 0 ? 'later' : 'earlier'} by ${Math.abs(d)} s - not saved yet.`;
+                },
+                seStartNew() {
+                    const E = this.subEd;
+                    if (!/^[a-z]{2,3}$/.test(E.newLang)) { E.msg = 'Pick a language'; return; }
+                    Object.assign(E, { creating: true, file: null, lang: E.newLang, source: 'manual', edited: false, cues: [], sel: -1, saved: '[]' });
+                    this.seAdd();
+                },
+                async seSave() {
+                    const E = this.subEd;
+                    if (this.seProblems()) { E.msg = 'Some lines end before they start (in red) - fix them first.'; return; }
+                    E.busy = true;
+                    E.error = '';
+                    try {
+                        const r = await this.extDbPost('/api/captions/cues', { path: E.path, file: E.creating ? null : E.file, lang: E.lang,
+                                                                              cues: E.cues.map(c => ({ start: c.start, end: c.end, text: c.text })) });
+                        const keep = E.sel;
+                        this.seTake(r);
+                        E.sel = Math.min(keep, E.cues.length - 1);
+                        E.msg = 'Saved. The original is kept: Revert brings it back.';
+                        if (E.source === 'manual') E.msg = 'Saved.';
+                        this.seRefreshPlayer(r.tracks);
+                    } catch (e) { E.error = 'Could not save: ' + e.message; }
+                    E.busy = false;
+                },
+                async seRevert() {
+                    const E = this.subEd;
+                    if (!confirm('Put this track back the way it was made? Your edits to it are lost.')) return;
+                    E.busy = true;
+                    try {
+                        const r = await this.extDbPost('/api/captions/revert', { path: E.path, file: E.file });
+                        this.seTake(r);
+                        E.msg = 'Back to the original.';
+                        this.seRefreshPlayer(r.tracks);
+                    } catch (e) { E.error = 'Could not revert: ' + e.message; }
+                    E.busy = false;
+                },
+                seExport() {
+                    const E = this.subEd;
+                    if (!E.file || E.creating) return;
+                    if (this.seDirty() && !confirm('This downloads the saved version - your unsaved changes are not in it. Go on?')) return;
+                    window.location.href = '/api/captions/export?' + new URLSearchParams({ path: E.path, file: E.file });
+                },
+                // the player shows the saved track, captions on in its language
+                seRefreshPlayer(tracks) {
+                    const np = this.np;
+                    if (!np.data) return;
+                    np.data.captions = Object.assign({}, np.data.captions || {}, { tracks: tracks || [] });
+                    np.ccWant = this.subEd.lang || null;
+                    this.npCaptions();
+                },
+                seKey(e) {
+                    const E = this.subEd;
+                    switch (e.key) {
+                        case 'i': case 'I': this.seSetIn(); return true;
+                        case 'o': case 'O': this.seSetOut(); return true;
+                        case 'ArrowUp': if (E.cues.length) this.seSelect(Math.max(0, E.sel - 1)); return true;
+                        case 'ArrowDown': if (E.cues.length) this.seSelect(Math.min(E.cues.length - 1, E.sel + 1)); return true;
+                        case 'n': case 'N': case 'p': case 'P': case 'MediaTrackNext': case 'MediaTrackPrevious':
+                            return true;                          // not off to another video mid-edit
+                    }
+                    return false;
+                },
+
                 clipOpen() {
                     const np = this.np, p = this.npPlayer();
                     if (!np.data || !np.video) return;
+                    if (this.subEd.open && !this.seClose()) return;             // one editor under the video at a time
                     const C = this.clipMk, dur = np.data.duration || 0;
                     C.rate = np.data.fps || 30;
                     const now = p ? p.currentTime() : 0;
@@ -24408,6 +24661,9 @@ No metadata is changed.`)) return;
                     @click="npCCMake()" :disabled="!!np.data?.captions?.queued"
                     class="px-2 py-1 rounded text-xs bg-gray-800 text-gray-300 hover:text-white hover:bg-gray-700 disabled:opacity-70"
                     title="Make captions for this video on this server (Whisper) - the CC menu appears when they're ready" x-text="npCCLabel()"></button>
+            <button x-show="np.data" @click="subEd.open ? seClose() : seOpen()" class="px-2 py-1 rounded text-xs"
+                    :class="subEd.open ? 'bg-blue-700 text-white' : 'bg-gray-800 text-gray-300 hover:text-white hover:bg-gray-700'"
+                    title="Edit this video's subtitles: fix words, timing, add or remove lines">✎<span class="hidden sm:inline"> Subtitles</span></button>
             <button x-show="np.data" @click="clipMk.open ? clipClose() : clipOpen()" class="px-2 py-1 rounded text-xs"
                     :class="clipMk.open ? 'bg-blue-700 text-white' : 'bg-gray-800 text-gray-300 hover:text-white hover:bg-gray-700'"
                     :title="np.loopA !== null && np.loopB !== null ? 'Make a GIF / short video of the A-B loop' : 'Make a GIF / short video from here (set an A-B loop with L to pick the part)'"
@@ -24475,6 +24731,110 @@ No metadata is changed.`)) return;
                 <button x-show="np.chipAction" @click="npChipGo()" class="px-2 py-0.5 rounded-full bg-blue-600 hover:bg-blue-500 text-white text-xs"
                         x-text="np.chipAction === 'resume' ? 'Resume' : 'Start over'"></button>
                 <button @click="np.chip = ''" class="text-gray-400 hover:text-white">✕</button>
+            </div>
+        </div>
+        <!-- subtitle editor: docked under the video, like the clip editor (seOpen) -->
+        <div x-show="subEd.open" x-cloak class="flex-shrink-0 h-[45vh] max-md:h-[55vh] flex flex-col bg-gray-950 border-t border-gray-800 text-sm text-gray-200">
+            <div class="flex flex-wrap items-center gap-2 px-3 py-2 border-b border-gray-800">
+                <span class="font-bold text-gray-100">✎ Subtitles</span>
+                <select x-show="subEd.tracks.length > 1 && !subEd.creating" :value="subEd.file" @change="seSwitch($event.target.value); $event.target.value = subEd.file"
+                        class="bg-gray-900 border border-gray-700 rounded px-1 py-0.5 text-xs">
+                    <template x-for="t in subEd.tracks" :key="t.file"><option :value="t.file" x-text="t.label" :selected="t.file === subEd.file"></option></template>
+                </select>
+                <span x-show="subEd.tracks.length === 1 && !subEd.creating" class="text-xs text-gray-400" x-text="subEd.tracks[0]?.label"></span>
+                <span x-show="subEd.creating" class="text-xs text-gray-400" x-text="'New track by hand · ' + (subEd.langs[subEd.lang] || subEd.lang)"></span>
+                <span x-show="subEd.file || subEd.creating" class="text-xs text-gray-500" x-text="subEd.cues.length + (subEd.cues.length === 1 ? ' line' : ' lines')"></span>
+                <span x-show="seDirty()" class="text-xs text-amber-300">● unsaved</span>
+                <span x-show="seProblems()" class="text-xs text-red-400" x-text="seProblems() + ' ending before they start'"></span>
+                <div class="flex-1"></div>
+                <button x-show="subEd.file || subEd.creating" @click="seSave()" :disabled="!!(subEd.busy || !seDirty())"
+                        class="px-3 py-1 rounded text-xs bg-blue-600 hover:bg-blue-500 text-white disabled:opacity-40">Save</button>
+                <button x-show="subEd.edited && !subEd.creating" @click="seRevert()" :disabled="!!subEd.busy" class="px-2 py-1 rounded text-xs bg-gray-700 hover:bg-gray-600"
+                        title="Put this track back the way it was made (your edits are lost)">↺ Revert</button>
+                <button x-show="subEd.file && !subEd.creating" @click="seExport()" class="px-2 py-1 rounded text-xs bg-gray-700 hover:bg-gray-600"
+                        title="Download the saved track as an .srt file - put it next to the video to keep it with the file">⬇ .srt</button>
+                <button @click="seClose()" class="px-2 py-1 rounded text-xs bg-gray-700 hover:bg-red-800" title="Close the subtitle editor (Esc)">✕ Close editor</button>
+            </div>
+            <div x-show="subEd.error || subEd.msg" class="px-3 py-1 text-xs flex items-center gap-2" :class="subEd.error ? 'bg-red-900/70 text-red-100' : 'bg-blue-900/50 text-blue-100'">
+                <span class="flex-1" x-text="subEd.error || subEd.msg"></span>
+                <button @click="subEd.error = ''; subEd.msg = ''" class="opacity-70 hover:opacity-100">✕</button>
+            </div>
+            <!-- no captions here yet -->
+            <div x-show="!subEd.busy && !subEd.file && !subEd.creating" class="p-4 space-y-2 text-gray-300">
+                <p x-show="subEd.other" x-text="'The captions shown come from another file of this video (' + subEd.other + '). Open that file to edit them, or make a track for this one:'"></p>
+                <p x-show="!subEd.other">This video has no captions yet. Make them with Whisper (the player's CC button), or write them by hand:</p>
+                <div class="flex items-center gap-2">
+                    <select x-model="subEd.newLang" class="bg-gray-900 border border-gray-700 rounded px-1 py-1">
+                        <template x-for="[k, v] in Object.entries(subEd.langs).filter(([k]) => k !== 'und')" :key="k"><option :value="k" x-text="v" :selected="k === subEd.newLang"></option></template>
+                    </select>
+                    <button @click="seStartNew()" class="px-3 py-1 rounded bg-blue-600 hover:bg-blue-500 text-white">Start a track by hand</button>
+                </div>
+            </div>
+            <div x-show="subEd.file || subEd.creating" class="flex-1 min-h-0 flex flex-col md:flex-row">
+                <!-- the lines -->
+                <div class="flex-1 min-h-0 overflow-y-auto border-gray-800 md:border-r max-md:order-2 max-md:border-t" id="se-list">
+                    <template x-for="(c, i) in subEd.cues" :key="c.id">
+                        <div :id="'se-row-' + c.id" @click="seSelect(i)" class="flex gap-2 px-2 py-0.5 cursor-pointer border-l-2"
+                             :class="(i === subEd.sel ? 'bg-blue-900/50 border-blue-400' : i === subEd.active ? 'bg-gray-800 border-yellow-400' : 'hover:bg-gray-900 border-transparent')">
+                            <span class="font-mono text-xs pt-0.5 shrink-0 w-20 text-right" :class="seBad(c) ? 'text-red-400' : 'text-blue-300'" x-text="seFmt(c.start)"></span>
+                            <span class="min-w-0 whitespace-pre-line break-words" :class="c.text.trim() ? 'text-gray-200' : 'text-gray-600 italic'" x-text="c.text.trim() ? c.text : '(empty - left out when saved)'"></span>
+                        </div>
+                    </template>
+                    <p x-show="!subEd.cues.length" class="p-3 text-gray-500">No lines. <b>+ Line at playhead</b> adds one.</p>
+                </div>
+                <!-- the selected line, and tools for the whole track -->
+                <div class="md:w-[27rem] shrink-0 overflow-y-auto p-3 space-y-3 max-md:order-1 max-md:max-h-[50%]">
+                    <template x-if="seCur()">
+                        <div class="space-y-2">
+                            <div class="flex items-center gap-2 text-xs text-gray-400">
+                                <span x-text="'Line ' + (subEd.sel + 1) + ' of ' + subEd.cues.length"></span>
+                                <span class="flex-1"></span>
+                                <span x-text="'playhead ' + seFmt(subEd.now)"></span>
+                            </div>
+                            <template x-for="[which, label, key] in [['start', 'Start', 'I'], ['end', 'End', 'O']]" :key="which">
+                                <div class="flex items-center gap-1">
+                                    <span class="w-10 text-xs text-gray-400" x-text="label"></span>
+                                    <input type="text" :value="seFmt(seCur()[which])" @change="seSetTime(which, $event.target.value)" @keydown.enter="$event.target.blur()"
+                                           class="w-28 bg-gray-900 border rounded px-1 py-0.5 font-mono text-xs" :class="seBad(seCur()) && which === 'end' ? 'border-red-500' : 'border-gray-700'">
+                                    <button @click="seNudge(which, -0.1)" class="px-1.5 py-0.5 rounded bg-gray-800 hover:bg-gray-700 text-xs" title="0.1 s earlier">−</button>
+                                    <button @click="seNudge(which, 0.1)" class="px-1.5 py-0.5 rounded bg-gray-800 hover:bg-gray-700 text-xs" title="0.1 s later">+</button>
+                                    <button @click="which === 'start' ? seSetIn() : seSetOut()" class="px-2 py-0.5 rounded bg-gray-800 hover:bg-gray-700 text-xs"
+                                            :title="label + ' at the playhead (' + key + ')'" x-text="'= playhead (' + key + ')'"></button>
+                                </div>
+                            </template>
+                            <textarea id="se-text" rows="3" x-model="seCur().text" @keyup="subEd.caret = $event.target.selectionStart" @click="subEd.caret = $event.target.selectionStart"
+                                      class="w-full bg-gray-900 border border-gray-700 rounded px-2 py-1 focus:border-blue-500 outline-none" placeholder="What's said"></textarea>
+                            <div class="flex flex-wrap gap-1 text-xs">
+                                <button @click="sePlayLine()" class="px-2 py-1 rounded bg-gray-700 hover:bg-gray-600">▶ Play line</button>
+                                <button @click="seSplit()" class="px-2 py-1 rounded bg-gray-700 hover:bg-gray-600" title="Two lines: the first ends at the playhead; the text splits at the cursor">✂ Split at playhead</button>
+                                <button @click="seMerge()" :disabled="subEd.sel >= subEd.cues.length - 1" class="px-2 py-1 rounded bg-gray-700 hover:bg-gray-600 disabled:opacity-40">⤓ Join with next</button>
+                                <button @click="seDelete()" class="px-2 py-1 rounded bg-gray-700 hover:bg-red-800">Delete line</button>
+                            </div>
+                        </div>
+                    </template>
+                    <p x-show="!seCur()" class="text-xs text-gray-400">Click a line to edit it (the video jumps there). <b>↑ / ↓</b> go through the lines, <b>I / O</b> set the selected line's start / end at the playhead.</p>
+                    <div class="flex flex-wrap items-center gap-2 text-xs">
+                        <button @click="seAdd()" class="px-2 py-1 rounded bg-gray-700 hover:bg-gray-600">+ Line at playhead</button>
+                        <label class="flex items-center gap-1 text-gray-400 cursor-pointer"><input type="checkbox" x-model="subEd.follow"> Follow the video</label>
+                    </div>
+                    <div class="border-t border-gray-800 pt-2 space-y-1 text-xs">
+                        <div class="text-gray-400">Find and replace in this track</div>
+                        <div class="flex flex-wrap items-center gap-1">
+                            <input type="text" x-model="subEd.find" @keydown.enter="seFindNext()" placeholder="Find" class="w-32 bg-gray-900 border border-gray-700 rounded px-1 py-0.5">
+                            <input type="text" x-model="subEd.repl" placeholder="Replace with" class="w-32 bg-gray-900 border border-gray-700 rounded px-1 py-0.5">
+                            <button @click="seFindNext()" :disabled="!subEd.find" class="px-2 py-0.5 rounded bg-gray-800 hover:bg-gray-700 disabled:opacity-40">Next</button>
+                            <button @click="seReplaceAll()" :disabled="!subEd.find" class="px-2 py-0.5 rounded bg-gray-800 hover:bg-gray-700 disabled:opacity-40"
+                                    x-text="'Replace all' + (subEd.find ? ' (' + seMatches() + ')' : '')"></button>
+                        </div>
+                    </div>
+                    <div class="border-t border-gray-800 pt-2 space-y-1 text-xs">
+                        <div class="text-gray-400">Timing of every line (captions out of sync)</div>
+                        <div class="flex items-center gap-1">
+                            <input type="text" x-model="subEd.shift" @keydown.enter="seShiftAll()" placeholder="± seconds, e.g. -0.8" class="w-32 bg-gray-900 border border-gray-700 rounded px-1 py-0.5">
+                            <button @click="seShiftAll()" class="px-2 py-0.5 rounded bg-gray-800 hover:bg-gray-700">Shift all</button>
+                        </div>
+                    </div>
+                </div>
             </div>
         </div>
         <!-- clip editor: docked under the video, which stays in view as the monitor -->
