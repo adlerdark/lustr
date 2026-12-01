@@ -811,7 +811,8 @@
                 castBrowserGenderFilter: 'female',  // Gender filter: 'all', 'female', 'male', 'trans' (default: female)
                 castBrowserCategoryFilter: ['pro'],   // default: Pro only (Amateur/Celeb unchecked)
                 castBrowserCategoryDropdownOpen: false,
-                castBrowserViewMode: 'list',     // NEW - 'list' or 'grid'
+                // Cast browser: 'grid' (thumbnails, the default) or 'list'; your last choice, per browser
+                castBrowserViewMode: (() => { try { return localStorage.getItem('castBrowserView') === 'list' ? 'list' : 'grid'; } catch (e) { return 'grid'; } })(),
                 castBrowserLimit: 200,           // how many are drawn (more as you scroll)
                 castBrowserLoading: false,
                 castBrowserError: '',
@@ -25322,7 +25323,7 @@ No metadata is changed.`)) return;
                         <div class="ml-auto flex items-center gap-2">
                         <span class="text-gray-400 text-xs sm:text-sm">View:</span>
                         <button 
-                            @click="castBrowserViewMode = 'list'"
+                            @click="castBrowserViewMode = 'list'; try { localStorage.setItem('castBrowserView', 'list') } catch (e) {}"
                             :class="castBrowserViewMode === 'list' ? 'bg-blue-600 text-white' : 'bg-gray-700 text-gray-300 hover:bg-gray-600'"
                             class="px-2 py-1 rounded"
                             title="List View">
@@ -25331,7 +25332,7 @@ No metadata is changed.`)) return;
                             </svg>
                         </button>
                         <button 
-                            @click="castBrowserViewMode = 'grid'"
+                            @click="castBrowserViewMode = 'grid'; try { localStorage.setItem('castBrowserView', 'grid') } catch (e) {}"
                             :class="castBrowserViewMode === 'grid' ? 'bg-blue-600 text-white' : 'bg-gray-700 text-gray-300 hover:bg-gray-600'"
                             class="px-2 py-1 rounded"
                             title="Grid View with Photos">
