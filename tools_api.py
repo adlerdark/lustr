@@ -334,13 +334,25 @@ def maintenance_deleted_restore(body: PathsBody):
 
 @router.get("/maintenance/orphan-cast")
 def maintenance_orphan_cast():
-    return {'performers': dm.orphan_cast_profiles(_conn())}
+    return dm.cast_without_videos(_conn())
+
+
+class KeepCastBody(BaseModel):
+    names: List[str] = []
+    keep: bool = True
+
+
+@router.post("/maintenance/orphan-cast/keep")
+def maintenance_orphan_cast_keep(body: KeepCastBody):
+    """Keep performers with no videos (not listed again), or list them again."""
+    return {'success': True, 'changed': dm.keep_cast_without_videos(_conn(), body.names, body.keep)}
 
 
 @router.post("/maintenance/orphan-cast/delete")
 def maintenance_orphan_cast_delete(body: NamesBody):
     conn = _conn()
-    allowed = {p['name'] for p in dm.orphan_cast_profiles(conn)}       # never someone who has videos
+    got = dm.cast_without_videos(conn)
+    allowed = {p['name'] for p in got['performers'] + got['kept']}      # never someone who has videos or photo albums
     names = [n for n in body.names if n in allowed]
     return {'success': True, 'deleted': len(names), 'rows': dm.delete_cast_profiles(conn, names)}
 

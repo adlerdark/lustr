@@ -6,7 +6,7 @@
 
 The **Overview** shows the state of the database: how many videos and files, deleted files being kept, left-over data, the size of the backups, and when maintenance last ran.
 
-- **🔍 Preview** shows what maintenance would do, without changing anything.
+- **🔍 Preview** shows what maintenance would do, without changing anything. The checks with something to do come first, with examples of what they're about (for instance the unused performer names and tags it would remove); the ones with nothing to do are folded into one line.
 - **🧹 Run maintenance** does it. It backs up the database first.
 - **Run + compact** also shrinks the database file. This takes about a minute.
 - **Updates**: the version you're running and the newest one on GitHub. **Check GitHub for new versions** (on by default) and **Check now**. See [Updates](#updates) below.
@@ -17,7 +17,7 @@ The **Overview** shows the state of the database: how many videos and files, del
 | Page | What it's for |
 |---|---|
 | **Deleted & moved files** | Files no longer found. They're kept for a number of days so that a moved file can be matched up and keep its metadata. Filter by library or reason; restore a file that exists again; open the moved files review. |
-| **Performers with no videos** | Performers who appear in no video but still have a profile (photo, attributes, aliases, a StashDB link). Delete the ones you don't need. |
+| **Performers with no videos** | Performers who appear in no video but still have a profile (photo, attributes, aliases, a StashDB link). Delete the ones you don't need, or **Keep** the ones you want: they're no longer listed (the **Kept** list brings them back). Performers on a photo album in Images aren't listed at all, since they have pictures. |
 | **Same performer, different spelling** | Names that differ only in capitals, dots, spaces, apostrophes or accents. **Merge** a group into one name, or mark it **Not the same**. |
 | **Gender check** | Performers whose gender or Male Cast mark doesn't fit the videos they're in. |
 | **Tag cleanup** | Malformed values, nationality words stored as ethnicities, sites spelled several ways, sites with capitals or spaces (renamed to lowercase with periods; you can edit the new name) and sites no video uses. Everything is ticked; untick what you want to keep, then apply. |

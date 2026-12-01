@@ -435,7 +435,7 @@ def orphan_ext_rows(conn):
 def orphan_values(conn):
     """Values no video uses any more. Performer names with profile data are kept."""
     keep_cast = _cast_with_profile(conn)
-    out, kept = {}, []
+    out, kept, samples = {}, [], []
     for f in list_fields(conn):
         fk = _fk(conn, f)
         if not fk:
@@ -447,12 +447,14 @@ def orphan_values(conn):
                 kept.append(value)
                 continue
             ids.append(vid_)
+            if len(samples) < 20:
+                samples.append(f'{f}: {value}')
         for i in range(0, len(ids), 500):
             chunk = ids[i:i + 500]
             conn.execute(f'DELETE FROM video_{f} WHERE id IN ({",".join("?" * len(chunk))})', chunk)
         if ids:
             out[f] = len(ids)
-    return {'count': sum(out.values()), 'by_field': out, 'cast_profiles_kept': len(kept)}
+    return {'count': sum(out.values()), 'by_field': out, 'cast_profiles_kept': len(kept), 'samples': samples}
 
 
 # ---------------------------------------------------------------------------
@@ -559,21 +561,59 @@ def audit(conn):
     return rep
 
 
-def orphan_cast_profiles(conn):
-    """Performers with profile data (photo, attributes, link...) who appear in no video."""
+def _ensure_cast_kept(conn):
+    conn.execute('CREATE TABLE IF NOT EXISTS cast_no_videos_kept (name TEXT PRIMARY KEY COLLATE NOCASE, '
+                 'kept_at TEXT DEFAULT CURRENT_TIMESTAMP)')
+
+
+def keep_cast_without_videos(conn, names, keep=True):
+    """Performers with no videos you want to keep: they're no longer listed (keep=False lists them again)."""
+    _ensure_cast_kept(conn)
+    names = [n for n in names or [] if n]
+    if keep:
+        conn.executemany('INSERT OR IGNORE INTO cast_no_videos_kept (name) VALUES (?)', [(n,) for n in names])
+    else:
+        conn.executemany('DELETE FROM cast_no_videos_kept WHERE name = ?', [(n,) for n in names])
+    conn.commit()
+    return len(names)
+
+
+def _cast_in_albums(conn):
+    """Lowercase names that are on a photo album (Images: an album's cast / male cast)."""
+    if not _exists(conn, 'image_album_meta'):
+        return set()
+    return {r[0].lower() for r in _rows(conn, "SELECT DISTINCT value FROM image_album_meta WHERE field IN ('cast', 'male_cast')") if r[0]}
+
+
+def cast_without_videos(conn):
+    """Performers with profile data (photo, attributes, link...) who appear in no video.
+    -> {'performers': to review, 'kept': the ones you chose to keep, 'in_albums': how many more are on photo
+    albums (they have pictures, so they aren't listed)}"""
+    _ensure_cast_kept(conn)
     in_videos = {r[0] for r in _rows(conn, 'SELECT DISTINCT vc.value FROM video_cast vc JOIN video_cast_junction j ON j.cast_id = vc.id '
                                            'JOIN videos v ON v.video_id = j.video_id')}
     aliases = {}
     for alias, primary in _rows(conn, 'SELECT alias_name, primary_name FROM cast_aliases'):
         aliases.setdefault(primary, set()).add(alias)
     alias_names = {r[0] for r in _rows(conn, 'SELECT alias_name FROM cast_aliases')}
-    out = []
+    albums = _cast_in_albums(conn)
+    kept_names = {r[0].lower() for r in _rows(conn, 'SELECT name FROM cast_no_videos_kept')}
+    out, kept, in_albums = [], [], 0
     for name in sorted(_cast_with_profile(conn), key=str.lower):
-        if name in alias_names or name in in_videos or (aliases.get(name, set()) & in_videos):
+        names = {name} | aliases.get(name, set())
+        if name in alias_names or names & in_videos:
+            continue
+        if any(n.lower() in albums for n in names):
+            in_albums += 1
             continue
         has = [t for t, col in CAST_PROFILE_TABLES if _rows(conn, f'SELECT 1 FROM {t} WHERE {col} = ? LIMIT 1', (name,))]
-        out.append({'name': name, 'has': has})
-    return out
+        (kept if name.lower() in kept_names else out).append({'name': name, 'has': has})
+    return {'performers': out, 'kept': kept, 'in_albums': in_albums}
+
+
+def orphan_cast_profiles(conn):
+    """Performers with a profile in no video and no photo album, that you haven't chosen to keep."""
+    return cast_without_videos(conn)['performers']
 
 
 def merge_cast_profile(conn, into, frm, winner='into'):

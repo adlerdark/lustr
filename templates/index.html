@@ -1165,10 +1165,10 @@
                 toolsSearchResults: [],
                 toolsLoading: false,
                 // Settings -> Tools -> DB Maintenance (db_maintenance.py)
-                maint: { loaded: false, loading: false, busy: '', error: '', message: '', view: 'overview', audit: null, result: null,
+                maint: { loaded: false, loading: false, busy: '', error: '', message: '', view: 'overview', audit: null, result: null, showZero: false,
                          settings: { retention_days: 7, daily: true, auto_backups_keep: 5 },
                          deleted: { rows: [], total: 0, page: 1, per_page: 200, library: '', reason: '', q: '', libraries: {}, selected: {}, loading: false },
-                         cast: { rows: [], selected: {}, loading: false },
+                         cast: { rows: [], performers: [], kept: [], inAlbums: 0, showKept: false, selected: {}, loading: false },   // performers with no videos
                          report: { text: '', redact: true, loading: false, level: 'INFO', issueUrl: '', copied: false, seq: 0 },   // support.py
                          logs: { lines: [], offset: null, live: true, show: 'all', q: '', hideAccess: true, error: '', size: 0 },   // the live log (support.py /log)
                          corrupt: { rows: [], selected: {}, loading: false, loaded: false },   // videos tagged corrupt.file (corrupt.py)
@@ -11676,6 +11676,9 @@ No metadata is changed.`)) return;
                               photo_files: 'Delete cover and photo files nothing has used for 60 days' })[a] || a;
                 },
 
+                // the preview / run's checks: with something to do (or not)
+                maintResultRows(some) { return Object.entries(this.maint.result?.actions || {}).filter(([a, r]) => !!(r && r.count) === some); },
+
                 maintActionDetail(r) {
                     if (!r) return '';
                     const parts = [];
@@ -11938,7 +11941,9 @@ No metadata is changed.`)) return;
                     C.loading = true;
                     try {
                         const d = await (await fetch('/api/tools/maintenance/orphan-cast')).json();
-                        Object.assign(C, { rows: d.performers || [], selected: {} });
+                        Object.assign(C, { performers: d.performers || [], kept: d.kept || [], inAlbums: d.in_albums || 0, selected: {} });
+                        if (C.showKept && !C.kept.length) C.showKept = false;
+                        C.rows = C.showKept ? C.kept : C.performers;
                     } catch (e) { this.maint.error = e.message; } finally { C.loading = false; }
                 },
 
@@ -11948,6 +11953,22 @@ No metadata is changed.`)) return;
                     try {
                         const d = await this.maintPost('/api/tools/maintenance/orphan-cast/delete', { names });
                         this.maint.message = `Deleted ${d.deleted} performer profile${d.deleted === 1 ? '' : 's'}.`;
+                        await this.maintLoadCast();
+                        this.maintLoad(true);
+                    } catch (e) { this.maint.error = e.message; }
+                },
+
+                maintCastView(kept) {
+                    const C = this.maint.cast;
+                    Object.assign(C, { showKept: kept, rows: kept ? C.kept : C.performers, selected: {} });
+                },
+                // keep performers with no videos (only photos, say): not listed again; keep=false lists them again
+                async maintKeepCast(names, keep = true) {
+                    if (!names.length) return;
+                    try {
+                        await this.maintPost('/api/tools/maintenance/orphan-cast/keep', { names, keep });
+                        this.maint.message = keep ? `Keeping ${names.length} performer${names.length === 1 ? '' : 's'} - they won't be listed here again (see Kept).`
+                                                  : `${names.length} performer${names.length === 1 ? '' : 's'} listed again.`;
                         await this.maintLoadCast();
                         this.maintLoad(true);
                     } catch (e) { this.maint.error = e.message; }
@@ -21872,13 +21893,21 @@ No metadata is changed.`)) return;
                                 <div x-show="maint.result" class="bg-gray-900 rounded border border-gray-700 overflow-auto max-h-[35vh]">
                                     <div class="px-3 py-2 text-xs font-semibold" :class="maint.result?.dry_run ? 'text-yellow-400' : 'text-green-400'"
                                          x-text="maint.result?.dry_run ? 'Preview - nothing was changed' : 'Changes made' + (maint.result?.backup ? ' · backup ' + maint.result.backup : '')"></div>
-                                    <template x-for="[a, r] in Object.entries(maint.result?.actions || {})" :key="a">
+                                    <!-- what there is to do first, with what it's about; the checks with nothing to do folded into one line -->
+                                    <template x-for="[a, r] in maintResultRows(true)" :key="a">
                                         <div class="px-3 py-1.5 border-t border-gray-800 text-xs flex gap-3">
-                                            <span class="w-14 text-right font-mono" :class="r.count ? 'text-gray-100' : 'text-gray-600'" x-text="(r.count || 0).toLocaleString()"></span>
+                                            <span class="w-14 text-right font-mono text-gray-100" x-text="(r.count || 0).toLocaleString()"></span>
                                             <div class="flex-1 min-w-0"><div x-text="maintActionLabel(a)"></div>
-                                                <div class="text-gray-500 truncate" :title="maintActionDetail(r)" x-text="maintActionDetail(r)"></div></div>
+                                                <div class="text-gray-500 truncate" :title="maintActionDetail(r)" x-text="maintActionDetail(r)"></div>
+                                                <div x-show="(r.samples || []).length" class="text-gray-400 break-words"
+                                                     x-text="(r.samples || []).join(' · ') + ((r.count || 0) > (r.samples || []).length ? ' …' : '')"></div></div>
                                         </div>
                                     </template>
+                                    <div x-show="maintResultRows(false).length" class="px-3 py-1.5 border-t border-gray-800 text-xs text-gray-500">
+                                        <button @click="maint.showZero = !maint.showZero" class="hover:text-gray-300"
+                                                x-text="(maint.showZero ? '▾ ' : '▸ ') + maintResultRows(false).length + ' other checks: nothing to do'"></button>
+                                        <ul x-show="maint.showZero" class="mt-1 ml-4 list-disc"><template x-for="[a, r] in maintResultRows(false)" :key="a"><li x-text="maintActionLabel(a)"></li></template></ul>
+                                    </div>
                                 </div>
                             </div>
 
@@ -21942,7 +21971,16 @@ No metadata is changed.`)) return;
 
                             <!-- Performers with no videos -->
                             <div x-show="maint.view === 'cast'" class="space-y-2">
-                                <p class="text-xs text-gray-400">Performers who appear in no video but still have a profile (photo, attributes, gender, aliases or a StashDB link). They're kept in case they turn up again; delete the ones you don't need.</p>
+                                <p class="text-xs text-gray-400">Performers who appear in no video but still have a profile (photo, attributes, gender, aliases or a StashDB link). They're kept in case they turn up again;
+                                    delete the ones you don't need, or <b>Keep</b> the ones you want so they aren't listed here again.</p>
+                                <div class="flex flex-wrap items-center gap-2 text-xs">
+                                    <button @click="maintCastView(false)" class="px-2 py-1 rounded" :class="!maint.cast.showKept ? 'bg-blue-600 text-white' : 'bg-gray-700 text-gray-300 hover:bg-gray-600'"
+                                            x-text="'To review (' + maint.cast.performers.length + ')'"></button>
+                                    <button @click="maintCastView(true)" class="px-2 py-1 rounded" :class="maint.cast.showKept ? 'bg-blue-600 text-white' : 'bg-gray-700 text-gray-300 hover:bg-gray-600'"
+                                            x-text="'Kept (' + maint.cast.kept.length + ')'"></button>
+                                    <span x-show="maint.cast.inAlbums" class="text-gray-500"
+                                          x-text="maint.cast.inAlbums + (maint.cast.inAlbums === 1 ? ' more is' : ' more are') + ' on photo albums (Images), so not listed.'"></span>
+                                </div>
                                 <div class="bg-gray-900 rounded overflow-auto max-h-[45vh] border border-gray-700">
                                     <table class="w-full text-xs">
                                         <thead class="sticky top-0 z-10 bg-gray-900"><tr class="text-left text-gray-400 border-b border-gray-700">
@@ -21963,6 +22001,11 @@ No metadata is changed.`)) return;
                                     <p x-show="!maint.cast.loading && !maint.cast.rows.length" class="p-4 text-center text-gray-500">None.</p>
                                 </div>
                                 <div class="flex justify-end">
+                                    <button x-show="!maint.cast.showKept" @click="maintKeepCast(maintSelected('cast'))" :disabled="!maintSelected('cast').length"
+                                            class="mr-2 px-2 py-1 rounded text-xs bg-gray-700 hover:bg-gray-600 disabled:opacity-40" title="Keep them: they're no longer listed here"
+                                            x-text="'Keep selected (' + maintSelected('cast').length + ')'"></button>
+                                    <button x-show="maint.cast.showKept" @click="maintKeepCast(maintSelected('cast'), false)" :disabled="!maintSelected('cast').length"
+                                            class="mr-2 px-2 py-1 rounded text-xs bg-gray-700 hover:bg-gray-600 disabled:opacity-40" x-text="'List again (' + maintSelected('cast').length + ')'"></button>
                                     <button @click="maintDeleteCast(maintSelected('cast'))" :disabled="!maintSelected('cast').length" class="px-2 py-1 rounded text-xs bg-red-700 hover:bg-red-600 disabled:opacity-40"
                                             x-text="'Delete selected (' + maintSelected('cast').length + ')'"></button>
                                 </div>
