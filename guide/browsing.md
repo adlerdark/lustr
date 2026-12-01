@@ -132,6 +132,7 @@ Good to know:
 | `added:2024-03` | Added to lustr in March 2024. Also `added:2024` or `added:2024-03-15`. A date alone, like `2024-03`, works too. |
 | `modified:2024` | Files last changed in 2024. |
 | `captions:yes` / `captions:no` | With or without captions. |
+| `said:hello`, `said:"hello there"`, `said:danc*` | Videos whose captions say it ([Subtitle search](captions.md#searching-whats-said)). |
 | `chapters:yes` / `markers:yes` | With chapters in the file / with markers. `no` for without. |
 | `scene:linked`, `scene:unlinked`, `scene:review` | By StashDB / ThePornDB scene link. |
 | `movie:yes`, `movie:no`, `movie:"Title"` | Videos that are part of a movie, that aren't, or of one movie. |

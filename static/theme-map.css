@@ -168,6 +168,7 @@ hr { border-color: var(--border-default) !important; }
 .bg-teal-700 { background-color: var(--info-dark) !important; }
 .bg-yellow-300\/5 { background-color: color-mix(in srgb, var(--warning-softer) 5%, transparent) !important; }
 .bg-yellow-400 { background-color: var(--warning-light) !important; }
+.bg-yellow-400\/30 { background-color: color-mix(in srgb, var(--warning-light) 30%, transparent) !important; }
 .bg-yellow-600 { background-color: var(--warning-base) !important; }
 .bg-yellow-700 { background-color: var(--warning-dark) !important; }
 .bg-yellow-800 { background-color: var(--warning-dark) !important; }

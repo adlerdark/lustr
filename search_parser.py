@@ -161,7 +161,7 @@ class SearchParser:
     # Keywords that narrow the whole search (library:, res:, stars:, scene:, captions:, chapters:,
     # markers:, movie:, dates) are pulled out when they simply apply to everything (AND at the top);
     # nested inside OR / NOT they're part of the expression (routes/videos.py _bool_sql).
-    SPECIAL_FIELDS = ('library', 'res', 'stars', 'scene', 'captions', 'chapters', 'markers', 'movie',
+    SPECIAL_FIELDS = ('library', 'res', 'stars', 'scene', 'captions', 'chapters', 'markers', 'movie', 'said',
                       'date_added', 'added', 'date_created', 'date_modified', 'modified')
     _TOKEN = re.compile(r'(?P<neg>-(?=[\w"(]))?(?:(?P<fp>\w+):\((?P<fpv>[^)]*)\)|(?P<fq>\w+):"(?P<fqv>[^"]*)"'
                         r'|(?P<fs>\w+):(?P<fsv>[^\s()"]+)|"(?P<q>[^"]*)")'

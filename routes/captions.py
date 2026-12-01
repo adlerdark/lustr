@@ -7,10 +7,11 @@ import os
 from datetime import datetime
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel
 
 import captions
+import subtitle_search
 from media_handler import MediaHandler
 
 router = APIRouter(prefix='/api/captions', tags=['captions'])
@@ -74,14 +75,22 @@ def sync_one(path, cache_id=None, conn=None):
                      (row[0], ','.join(sorted({t['lang'] for t in tr})), ','.join(sorted({t['source'] or '' for t in tr}))))
     else:
         conn.execute('DELETE FROM video_captions WHERE video_id = ?', (row[0],))
+    try:                                                   # what's said in it: the subtitle search
+        if tr:
+            subtitle_search.index_video(conn, row[0], cid)
+        else:
+            subtitle_search.forget(conn, row[0])
+    except Exception as e:
+        print(f'[captions] subtitle search not updated for {path}: {e}')
     conn.commit()
 
 
-def sync_all(conn=None):
-    """Rebuild the list from the caption files in the cache. -> videos with captions"""
+def sync_all(conn=None, force_search=False):
+    """Rebuild the list from the caption files in the cache, and bring the subtitle search up to date
+    (only the videos whose caption files changed are read again, unless force_search). -> videos with captions"""
     conn = conn or _conn()
     ensure_table(conn)
-    found = {}
+    found, keys = {}, {}
     for path, vid, cid in conn.execute('SELECT path, video_id, cache_id FROM file_versions WHERE deleted_at IS NULL').fetchall():
         key = MediaHandler._get_cache_key(path, vid, cid)
         if vid not in found and os.path.exists(os.path.join(captions.folder(key), captions.INDEX)):
@@ -90,11 +99,19 @@ def sync_all(conn=None):
                 at = datetime.utcfromtimestamp(os.path.getmtime(os.path.join(captions.folder(key), captions.INDEX)))
                 found[vid] = (','.join(sorted({t['lang'] for t in tr})), ','.join(sorted({t['source'] or '' for t in tr})),
                               at.strftime('%Y-%m-%d %H:%M:%S'))
+                keys[vid] = key
     # dated by the caption files (the Done list in Settings is ordered by it), not by this rebuild
     conn.execute('DELETE FROM video_captions')
     conn.executemany('INSERT INTO video_captions (video_id, langs, sources, updated_at) VALUES (?, ?, ?, ?)',
                      [(v, l, s, at) for v, (l, s, at) in found.items()])
     conn.commit()
+    try:
+        r = subtitle_search.reconcile(conn, keys, force=force_search)
+        if r['read'] or r['dropped']:
+            print(f"[captions] subtitle search: {r['read']} videos read, {r['dropped']} dropped, "
+                  f"{r['videos']} videos / {r['lines']} lines searchable")
+    except Exception as e:
+        print(f'[captions] subtitle search not updated: {e}')
     return len(found)
 
 
@@ -262,8 +279,77 @@ def index(model=Depends(get_model)):
 
 @router.post('/index/rebuild')
 def index_rebuild(model=Depends(get_model)):
+    """Re-list the captioned videos and read every video's captions into the subtitle search again."""
     try:
-        return {'success': True, 'videos': sync_all()}
+        n = sync_all(force_search=True)
+        return {'success': True, 'videos': n, 'search': subtitle_search.stats(_conn())}
+    except Exception as e:
+        return _err(e)
+
+
+# ---------------------------------------------------------------------------
+# the subtitle search (subtitle_search.py): what's said in the videos
+def _visible(conn, ts, library='All Videos', video_id=None):
+    """[(video_id, path)] of the videos you can see (library, your display filter) whose captions match."""
+    import routes.videos as rv
+    conds, params = ['fv.is_preferred = 1', 'fv.deleted_at IS NULL'], []
+    rv._add_library_condition(conds, params, _model, library or 'All Videos', [])
+    rv._add_display_condition(conds, params, _model)
+    sql, p = subtitle_search.video_sql(ts)
+    if not sql:
+        return []
+    conds.append(sql)
+    params += p
+    if video_id:
+        conds.append('v.video_id = ?')
+        params.append(video_id)
+    return conn.execute(f'SELECT v.video_id, fv.path FROM videos v JOIN file_versions fv ON v.video_id = fv.video_id '
+                        f'WHERE {" AND ".join(conds)} GROUP BY v.video_id', params).fetchall()
+
+
+@router.get('/search')
+def search(request: Request, q: str = '', library: str = 'All Videos', page: int = 1, limit: int = 20,
+           per_video: int = 5, model=Depends(get_model)):
+    """Videos whose captions have every word / "phrase" (none of the -words), the most matching lines first,
+    each with its first matching lines."""
+    try:
+        import home
+        from helpers import check_auth
+        import routes.videos as rv
+        username = check_auth(request)
+        conn = _conn()
+        ts = subtitle_search.terms(q)
+        st = subtitle_search.stats(conn)
+        if not subtitle_search.positive_expr(ts):
+            return {'success': True, 'items': [], 'total': 0, 'hits': 0, 'index': st}
+        found = _visible(conn, ts, library)
+        counts = subtitle_search.hit_counts(conn, ts)
+        found.sort(key=lambda r: (-counts.get(r[0], 0), r[1].lower()))
+        limit = max(1, min(100, limit))
+        page = max(1, page)
+        chunk = found[(page - 1) * limit: page * limit]
+        got = subtitle_search.lines(conn, ts, [v for v, _ in chunk], per_video=max(1, min(50, per_video)))
+        items = []
+        for vid, path in chunk:
+            card = home.card(_model, path, username, rv.get_watch_history())
+            if card:
+                card['said'] = {'hits': counts.get(vid, 0), 'lines': got.get(vid, [])}
+                items.append(card)
+        return {'success': True, 'items': items, 'total': len(found), 'page': page, 'limit': limit,
+                'hits': sum(counts.get(v, 0) for v, _ in found), 'index': st}
+    except Exception as e:
+        return _err(e)
+
+
+@router.get('/search/lines')
+def search_lines(q: str = '', video_id: str = '', model=Depends(get_model)):
+    """Every matching line of one video."""
+    try:
+        conn = _conn()
+        ts = subtitle_search.terms(q)
+        if not video_id or not _visible(conn, ts, video_id=video_id):
+            return {'success': True, 'lines': []}
+        return {'success': True, 'lines': subtitle_search.lines(conn, ts, [video_id])[video_id]}
     except Exception as e:
         return _err(e)
 

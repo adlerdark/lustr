@@ -383,6 +383,39 @@ def _pop_captions_filter(field_filters):
     return val
 
 
+def _pop_said_filter(field_filters):
+    """said:word / said:"a phrase" / said:danc* - what's said in the captions (subtitle_search.py)
+    -> [search text per value] (all of them: said:a said:b), or None; removed from the parsed filters."""
+    vals = field_filters.pop('said', None)
+    for group in field_filters.get('__or_groups__') or []:
+        group.pop('said', None)
+    if field_filters.get('__or_groups__') is not None:
+        field_filters['__or_groups__'] = [g for g in field_filters['__or_groups__'] if g]
+    if not vals:
+        return None
+    out = []
+    for v in vals if isinstance(vals, list) else [vals]:
+        if isinstance(v, tuple):                                    # ('EXACT', 'a phrase')
+            out.append('"' + str(v[1]).replace('"', '') + '"')
+        elif str(v).strip():
+            out.append(str(v).strip())
+    return out or None
+
+
+def _said_sql(values, col='v.video_id'):
+    """-> (sql, params): the videos whose captions have all of these (nothing searchable: none).
+    (said:a OR said:b is the boolean search's: one value per said: there.)"""
+    import subtitle_search
+    subtitle_search.ensure_schema(_model.db.get_connection())
+    parts, params = [], []
+    for v in values or []:
+        sql, p = subtitle_search.video_sql(subtitle_search.terms(v), col)
+        if sql:
+            parts.append(sql)
+            params.extend(p)
+    return ('(' + ' AND '.join(parts) + ')', params) if parts else ('0', [])
+
+
 def _add_chapter_info(conn, items):
     """Chapters / Markers columns (chapters.py)."""
     try:
@@ -629,6 +662,12 @@ def _special_sql(conn, model, name, values):
         cc = _pop_captions_filter(ff)
         if cc is not None:
             conds.append(_captions_sql(cc))
+    elif name == 'said':
+        said = _pop_said_filter(ff)
+        if said:
+            sql, p = _said_sql(said)
+            conds.append(sql)
+            params.extend(p)
     elif name in ('chapters', 'markers'):
         conds.extend(_chapters_sql(_pop_chapters_filter(ff)))
     elif name == 'movie':
@@ -825,6 +864,7 @@ def _get_videos_sql_fast(
     base_query, field_filters, library_filters = parsed or SearchParser.parse_query(query)
     scene_kind = _pop_scene_filter(field_filters)
     cc_filter = _pop_captions_filter(field_filters)
+    said_filter = _pop_said_filter(field_filters)
     ch_filters = _pop_chapters_filter(field_filters)
     movie_filter = _pop_movie_filter(field_filters)
     res_min = _pop_resolution_filter(field_filters)
@@ -909,6 +949,10 @@ def _get_videos_sql_fast(
     _add_rating_condition(stars_min, conditions, params)
     if cc_filter is not None:
         conditions.append(_captions_sql(cc_filter))
+    if said_filter:
+        sql, p = _said_sql(said_filter)
+        conditions.append(sql)
+        params.extend(p)
     conditions.extend(_chapters_sql(ch_filters))
     if movie_filter:
         import movies
@@ -1226,6 +1270,7 @@ def get_videos(
     scene_paths = scene_negate = None
     scene_kind = _pop_scene_filter(field_filters)
     cc_filter = _pop_captions_filter(field_filters)
+    said_filter = _pop_said_filter(field_filters)
     ch_filters = _pop_chapters_filter(field_filters)
     res_min = _pop_resolution_filter(field_filters)
     stars_min = _pop_rating_filter(field_filters)
@@ -1242,6 +1287,9 @@ def get_videos(
         cond = _captions_sql(True, 'fv.video_id')
         cc_paths = {r[0] for r in model.db.get_connection().execute(f'SELECT fv.path FROM file_versions fv WHERE {cond}')}
     ch_vids = None
+    if said_filter:                                                   # said: - the same narrowing as the chapters'
+        sql, p = _said_sql(said_filter, 'fv.video_id')
+        ch_vids = {r[0] for r in model.db.get_connection().execute(f'SELECT fv.video_id FROM file_versions fv WHERE {sql}', p)}
     for cond in _chapters_sql(ch_filters, 'fv.video_id'):
         got = {r[0] for r in model.db.get_connection().execute(f'SELECT fv.video_id FROM file_versions fv WHERE {cond}')}
         ch_vids = got if ch_vids is None else ch_vids & got
@@ -1660,6 +1708,7 @@ def _get_available_filters_uncached(
     base_query, field_filters, library_filters = SearchParser.parse_query(query)
     scene_kind = _pop_scene_filter(field_filters)
     cc_filter = _pop_captions_filter(field_filters)
+    said_filter = _pop_said_filter(field_filters)
     ch_filters = _pop_chapters_filter(field_filters)
     res_min = _pop_resolution_filter(field_filters)
     stars_min = _pop_rating_filter(field_filters)
@@ -1747,6 +1796,10 @@ def _get_available_filters_uncached(
     _add_rating_condition(stars_min, base_conditions, base_params)
     if cc_filter is not None:
         base_conditions.append(_captions_sql(cc_filter))
+    if said_filter:
+        sql, p = _said_sql(said_filter)
+        base_conditions.append(sql)
+        base_params.extend(p)
     base_conditions.extend(_chapters_sql(ch_filters))
 
     if 'path' in field_filters:

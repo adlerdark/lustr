@@ -116,6 +116,41 @@ class Results(Base):
     def test_unknown_field_matches_nothing(self):
         self.assertEqual(self.ids('nosuchfield:x OR tags:c'), {'v3'})
 
+    def said(self):
+        import subtitle_search
+        videos._model = types.SimpleNamespace(db=self.db)
+        subtitle_search.ensure_schema(self.c)
+        self.c.executemany('INSERT INTO caption_lines (video_id, start, end, lang, text) VALUES (?, 0, 1, ?, ?)',
+                           [('v1', 'en', 'Hello there'), ('v1', 'en', 'Pizza time'), ('v2', 'en', 'Well hello'),
+                            ('v3', 'en', 'Café au lait')])
+
+    def said_ids(self, q):
+        """As the library query does: a said: that applies to everything is pulled out, the rest is boolean."""
+        _b, ff, _l = SP.parse_query(q)
+        got = {'v1', 'v2', 'v3'}
+        said = videos._pop_said_filter(ff)
+        if said:
+            sql, p = videos._said_sql(said)
+            got &= {r[0] for r in self.c.execute(f'SELECT video_id FROM videos v WHERE {sql}', p)}
+        bool_ids = videos._bool_video_ids(self.c, self.model, ff)
+        return got if bool_ids is None else got & bool_ids
+
+    def test_said_in_the_captions(self):
+        self.said()
+        self.assertEqual(self.said_ids('said:hello'), {'v1', 'v2'})
+        self.assertEqual(self.said_ids('said:"hello there"'), {'v1'})
+        self.assertEqual(self.said_ids('said:hello said:pizza'), {'v1'})              # both said
+        self.assertEqual(self.said_ids('said:hello AND tags:a AND NOT tags:b'), {'v2'})
+        self.assertEqual(self.said_ids('said:pizza OR said:cafe'), {'v1', 'v3'})
+        self.assertEqual(self.said_ids('-said:hello OR tags:b'), {'v1', 'v3'})
+        self.assertEqual(self.said_ids('(said:hel* OR tags:c) AND NOT tags:b'), {'v2', 'v3'})
+
+    def test_said_through_the_library_query(self):
+        self.said()
+        sql, p = videos._said_sql(videos._pop_said_filter({'said': ['hello', ('EXACT', 'well hello')]}))
+        self.assertEqual({r[0] for r in self.c.execute(f'SELECT video_id FROM videos v WHERE {sql}', p)}, {'v2'})
+        self.assertEqual(videos._said_sql(videos._pop_said_filter({'said': ['!!']}) or ['!!']), ('0', []))
+
 
 if __name__ == '__main__':
     unittest.main()

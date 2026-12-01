@@ -776,7 +776,7 @@
                 ac: { open: false, el: null, field: '', items: [], idx: 0, start: 0, end: 0, multi: false, word: '', top: 0, left: 0, width: 0 },
                 acVocab: {},                                 // field -> [{value, count}] (/api/tools/values), until the next save   // the header menu: Help, Link a TV, Check for Updates, Log Out
                 // header buttons you can hide (Settings -> Appearance); search, ⚙, Edit Search and Log Out always show
-                headerItems: [['sort', 'Sort'], ['favorites', '♥ Favorites only'], ['select', 'Select All'], ['view', 'View (thumbnails / list / folders)'],
+                headerItems: [['sort', 'Sort'], ['favorites', '♥ Favorites only'], ['subtitles', '💬 Subtitle search'], ['select', 'Select All'], ['view', 'View (thumbnails / list / folders)'],
                               ['notes', '📝 Notes'], ['playlists', '📋 Playlists'], ['cast', '👥 Cast'], ['metadata', '🔍 Metadata'],
                               ['filters', '⏷ Filters (captions / chapters / markers)'], ['scene', '🌐 Scene link filter'], ['match', '🌐 Match scenes'],
                               ['display', '👁 Libraries and videos shown'], ['thumbs', '📷 Generate all thumbnails'], ['rescan', 'Rescan']],
@@ -1050,7 +1050,7 @@
                 isSeeking: false,
 
                 // Modals
-                modals: { library: false, browser: false, metadata: false, parser: false, columns: false, fileInfo: false, settings: false, manageLib: false, duplicates: false, groupEditor: false, notepad: false, castPhoto: false, castPhotoFullsize: false, createPlaylist: false, renamePlaylist: false, addToPlaylist: false, metadataBrowser: false, quickTags: false, playHistory: false },
+                modals: { library: false, browser: false, metadata: false, parser: false, columns: false, fileInfo: false, settings: false, manageLib: false, duplicates: false, groupEditor: false, notepad: false, castPhoto: false, castPhotoFullsize: false, createPlaylist: false, renamePlaylist: false, addToPlaylist: false, metadataBrowser: false, quickTags: false, playHistory: false, subtitles: false },
                 newPlaylistName: '',
                 renamePlaylistId: null,
                 renamePlaylistName: '',
@@ -1121,6 +1121,8 @@
                       confirm: null, confirming: false, result: null, scripts: [], scriptsHost: '', scan: { running: false, msg: '' } },
                 // context menu: Mark for move (files of merged videos to pick)
                 mfm: { open: false, videos: [], chosen: [], msg: '', busy: false },
+                // 💬 Subtitle search (subtitle_search.py): what's said in the videos, the most matching lines first
+                subs: { q: '', searched: '', all: false, items: [], total: 0, hits: 0, page: 1, loading: false, error: '', index: null, seq: 0 },
                 // Settings -> General -> Play History (library_stats.py: play_log, watch_stats)
                 ph: { tab: 'log', under: false, q: '', from: '', to: '', countedOnly: false, showDeleted: true, loading: false, error: '', seq: 0,
                       minSeconds: 15, colMenu: null, selected: [],
@@ -3150,6 +3152,7 @@
                     else if (this.modals.manageLib) this.modals.manageLib = false;
                     else if (this.modals.fileInfo) this.modals.fileInfo = false;
                     else if (this.modals.playHistory) { if (this.ph.colMenu) this.ph.colMenu = null; else this.phClose(); }
+                    else if (this.modals.subtitles) this.subsClose();
                     else if (this.modals.settings && this.cl.cmp.path) this.clStop();    // File Cleanup: the compare player first
                     else if (this.modals.settings) this.closeSettings();
                     else if (this.activeVideo) this.closeVideo(); // Replaced activeVideo = null
@@ -8634,6 +8637,68 @@ No metadata is changed.`)) return;
                     return d.toLocaleString(undefined, { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
                 },
 
+                // ----- 💬 Subtitle search (routes/captions.py /search; subtitle_search.py) -----
+                subsOpen() {
+                    this.modals.subtitles = true;
+                    this.$nextTick(() => { const el = document.getElementById('subs-q'); if (el) { el.focus(); el.select(); } });
+                    if (!this.subs.index || (this.subs.searched && !this.subs.loading)) this.subsSearch(1);   // fresh counts and results
+                },
+                subsClose() { this.modals.subtitles = false; },
+                subsLib() { return this.subs.all ? 'All Videos' : (this.currentLibrary || 'All Videos'); },
+                async subsSearch(page = 1) {
+                    const S = this.subs, seq = ++S.seq, q = (S.q || '').trim();
+                    S.loading = true;
+                    S.error = '';
+                    try {
+                        const r = await (await fetch('/api/captions/search?' + new URLSearchParams({ q, library: this.subsLib(), page, limit: 20, per_video: 5 }))).json();
+                        if (seq !== S.seq) return;
+                        if (!r.success) throw new Error(r.error || 'the search failed');
+                        S.items = page === 1 ? r.items : S.items.concat(r.items);
+                        Object.assign(S, { total: r.total, hits: r.hits || 0, page, index: r.index, searched: q });
+                    } catch (e) { if (seq === S.seq) S.error = e.message; }
+                    if (seq === S.seq) S.loading = false;
+                },
+                // every matching line of one video (the list shows the first few)
+                async subsAllLines(it) {
+                    try {
+                        const r = await (await fetch('/api/captions/search/lines?' + new URLSearchParams({ q: this.subs.searched, video_id: it.video_id }))).json();
+                        if (!r.success) throw new Error(r.error || 'could not load them');
+                        Object.assign(it.said, { lines: r.lines, all: true });
+                    } catch (e) { alert('Could not show every line: ' + e.message); }
+                },
+                // a caption line with the matched words marked (the server marks them with \x01 ... \x02)
+                subsHtml(t) {
+                    return String(t || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+                        .replace(/\x01/g, '<mark class="bg-yellow-400/30 text-yellow-100 rounded-sm px-0.5">').replace(/\x02/g, '</mark>');
+                },
+                // play it a second before the line, with the captions on in the line's language
+                subsPlay(it, line = null) {
+                    if (!line) return this.openPlayer(it);
+                    this.openPlayer(it, Math.max(0, line.start - 1), { cc: line.lang, startChip: '💬 ' + this.formatTime(line.start) });
+                },
+                // the same search as said: keywords, for the library grid (and its sort, filters, select all...)
+                subsGridQuery() {
+                    const out = [];
+                    for (const m of (this.subs.searched || '').matchAll(/(-)?(?:"([^"]*)"?|(\S+))/g)) {
+                        const neg = m[1] ? '-' : '', phrase = m[2], word = m[3];
+                        const raw = (phrase !== undefined ? phrase : word || '').replace(/"/g, '').trim();
+                        if (!/[\p{L}\p{N}]/u.test(raw)) continue;
+                        out.push(neg + 'said:' + (phrase === undefined && /^[\p{L}\p{N}_*-]+$/u.test(raw) ? raw : '"' + raw + '"'));
+                    }
+                    return out.join(' ');
+                },
+                subsToGrid() {
+                    const q = this.subsGridQuery();
+                    if (!q) return;
+                    this.subsClose();
+                    this.navPush();
+                    if (this.subs.all && this.currentLibrary !== 'All Videos') { this.previousLibrary = this.currentLibrary; this.currentLibrary = 'All Videos'; }
+                    if (this.libraryTab !== 'library') this.setLibraryTab('library');
+                    this.searchQuery = q;
+                    this.page = 1;
+                    this.fetchVideos();
+                },
+
                 phOpen() {
                     if (this.settingsLayout !== 'page') this.modals.settings = false;    // the Settings page stays underneath
                     try {
@@ -13199,7 +13264,7 @@ No metadata is changed.`)) return;
                     if (pi >= 0 && (d.sources[pi].kind !== 'direct' || d.sources[pi].likely)) idx = pi;
                     clearTimeout(np.partTimer);
                     Object.assign(np, { open: true, video, data: d, srcIdx: idx, manual: false, failed: [], error: '', msg: '', part: 0,
-                                        playlistId: ctx.playlistId || null, loopA: null, loopB: null, chip: '', lastTime: 0, markers: [],
+                                        playlistId: ctx.playlistId || null, ccWant: ctx.cc || null, loopA: null, loopB: null, chip: '', lastTime: 0, markers: [],
                                         touch: window.matchMedia('(pointer: coarse)').matches,
                                         prev: null, next: null, autoNext: localStorage.getItem('npAutoNext') !== '0',
                                         strip: localStorage.getItem('npStrip') !== '0', stripReady: false, tall: window.innerHeight >= 600 });
@@ -13211,7 +13276,7 @@ No metadata is changed.`)) return;
                     const dur = d.duration || 0;
                     const sane = s => s >= 5 && (!dur || s < dur - 5);
                     let start = Number(startAt) || 0;
-                    if (sane(start)) this.npChip(`Resumed at ${this.formatTime(start)}`, 0, 'restart');
+                    if (sane(start)) this.npChip(ctx.startChip || `Resumed at ${this.formatTime(start)}`, 0, 'restart');
                     else { start = 0; this.npOfferResume(d.path || video.path, sane); }        // multi-part: kept on part 1
                     this.npLoad(idx, start, true);
                     if (d.chapters_added) this.npChip(`Added ${d.chapters_added} marker${d.chapters_added === 1 ? '' : 's'} from the file's chapters`);
@@ -14654,6 +14719,9 @@ No metadata is changed.`)) return;
                     for (let i = remote.length - 1; i >= 0; i--) p.removeRemoteTextTrack(remote[i]);
                     let want = null;
                     try { want = localStorage.getItem('npCC'); } catch (e) { /* none */ }
+                    const asked = this.np.ccWant;                                   // opened from the subtitle search: on, in the line's language
+                    if (asked) want = (cc.tracks || []).some(t => t.lang === asked) ? asked : 'on';
+                    this.np.ccAuto = asked ? want : null;                           // ...without making that your captions setting
                     (cc.tracks || []).forEach((t, i) => {
                         const el = p.addRemoteTextTrack(this.ccTrackAttrs(t), true);
                         if (el && el.track && want && (want === t.lang || (want === 'on' && i === 0))) el.track.mode = 'showing';
@@ -14664,6 +14732,9 @@ No metadata is changed.`)) return;
                             const tt = p.textTracks();
                             let on = '';
                             for (let i = 0; i < tt.length; i++) if (tt[i].kind === 'subtitles' && tt[i].mode === 'showing') on = tt[i].language || 'on';
+                            const auto = this.np.ccAuto;
+                            if (auto && on && (on === auto || auto === 'on')) return;      // turned on by the subtitle search, not by you
+                            this.np.ccAuto = null;
                             try { localStorage.setItem('npCC', on); } catch (e) { /* ignore */ }
                         });
                     }
@@ -17015,6 +17086,7 @@ No metadata is changed.`)) return;
                     <button @click="toggleSortDir" class="text-gray-400 hover:text-white px-1"><span x-text="sortDesc ? '&#9660;' : '&#9650;'"></span></button>
                 </div>
                 <button x-show="hdr('favorites')" @click="toggleFavoritesOnly" class="p-1.5 rounded" :class="favoritesOnly ? 'bg-red-500/20 text-red-400 border border-red-500/50' : 'text-gray-400 hover:text-white'">&#9829;</button>
+                <button x-show="hdr('subtitles')" @click="subsOpen()" class="p-1.5 rounded text-gray-400 hover:text-white" title="Search what's said in the videos (their captions)">💬<span class="md:hidden ml-1 text-sm">Subtitle search</span></button>
                 <div x-show="hdr('select')" data-keep class="relative hidden sm:block">
                     <button @click="selectAll" class="bg-gray-700 hover:bg-gray-600 px-3 py-1.5 rounded text-sm whitespace-nowrap" x-text="selectionCount > 0 ? 'Deselect (' + selectionCount.toLocaleString() + ')' : 'Select All'"></button>
                     <div x-show="selAllOffer" x-cloak @click.outside="selAllOffer = null" class="absolute right-0 top-full mt-2 z-[60] w-72 bg-gray-800 border border-gray-600 rounded shadow-2xl p-3 text-sm">
@@ -23992,6 +24064,76 @@ No metadata is changed.`)) return;
         
         <!-- DUPLICATES SCANNER MODAL -->
         <!-- Play History (Settings -> General): every play, and plays / time per video (library_stats.py) -->
+        <!-- 💬 Subtitle search (subsOpen; routes/captions.py /search): the player opens above it, closing the video comes back here -->
+        <div x-show="modals.subtitles" x-cloak class="fixed inset-0 z-[80] bg-gray-900 flex flex-col text-sm">
+            <div class="px-4 py-3 border-b border-gray-700 bg-gray-800 flex flex-wrap items-center gap-3 shrink-0">
+                <h3 class="font-bold text-xl">💬 Subtitle search</h3>
+                <span x-show="subs.index" class="text-gray-400"
+                      x-text="subs.index ? subs.index.videos.toLocaleString() + ' videos with captions · ' + subs.index.lines.toLocaleString() + ' lines' : ''"></span>
+                <div class="flex-1"></div>
+                <button @click="subsClose()" class="text-gray-400 hover:text-white text-2xl font-bold" title="Close (Esc)">&times;</button>
+            </div>
+            <div class="px-4 py-2 border-b border-gray-700 bg-gray-800/60 flex flex-wrap items-center gap-2 shrink-0">
+                <input id="subs-q" type="search" x-model="subs.q" @keydown.enter="subsSearch(1)" placeholder='Words, "a phrase", danc*, -word'
+                       class="bg-gray-900 border border-gray-600 rounded px-2 py-1 w-full md:w-96 text-base md:text-sm focus:border-blue-500 outline-none">
+                <button @click="subsSearch(1)" class="px-3 py-1 rounded bg-blue-600 hover:bg-blue-500 text-white">Search</button>
+                <label class="flex items-center gap-1 text-gray-300 cursor-pointer">
+                    <input type="checkbox" x-model="subs.all" @change="if (subs.searched) subsSearch(1)"> All libraries
+                </label>
+                <span x-show="!subs.all" class="text-gray-500" x-text="'in ' + subsLib()"></span>
+                <div class="flex-1"></div>
+                <span x-show="subs.searched && !subs.loading && !subs.error" class="text-gray-400"
+                      x-text="subs.total.toLocaleString() + (subs.total === 1 ? ' video' : ' videos') + ' · ' + subs.hits.toLocaleString() + (subs.hits === 1 ? ' line' : ' lines')"></span>
+                <button x-show="subs.total && subsGridQuery()" @click="subsToGrid()" class="px-3 py-1 rounded bg-gray-700 hover:bg-gray-600 text-gray-200"
+                        :title="'Search the library for ' + subsGridQuery() + ' (with its sort, filters and select all)'">Show in the library</button>
+            </div>
+            <div class="flex-1 overflow-y-auto p-4">
+                <div class="max-w-5xl mx-auto space-y-3">
+                    <p x-show="subs.error" class="text-red-400" x-text="'Could not search: ' + subs.error"></p>
+                    <p x-show="subs.loading && !subs.items.length" class="text-gray-400">Searching…</p>
+                    <div x-show="!subs.searched && !subs.loading" class="text-gray-400 space-y-1">
+                        <p>Finds the videos where something is said, from their captions. The most matching lines come first; click a line to play from there.</p>
+                        <p class="text-gray-500"><span class="text-gray-300">hello there</span> both words, anywhere in the video ·
+                            <span class="text-gray-300">"hello there"</span> that phrase ·
+                            <span class="text-gray-300">danc*</span> dance, dancing, dancer… ·
+                            <span class="text-gray-300">-word</span> not in videos that say it. Capitals and accents don't matter.</p>
+                        <p class="text-gray-500">In the library search box it's <span class="text-gray-300">said:"hello there"</span>, so it goes with any other filter.</p>
+                        <p x-show="subs.index && !subs.index.videos" class="text-amber-300">No video has captions yet: make them in Settings → Captions, or with 💬 in the player.</p>
+                    </div>
+                    <p x-show="subs.searched && !subs.loading && !subs.error && !subs.total" class="text-gray-400"
+                       x-text="'No video says that' + (subs.all ? '' : ' in ' + subsLib() + ' (try All libraries)') + '.'"></p>
+                    <template x-for="it in subs.items" :key="it.video_id">
+                        <div class="flex gap-3 bg-gray-800 rounded p-2">
+                            <button @click="subsPlay(it)" class="shrink-0 w-40 max-md:w-24 self-start" title="Play">
+                                <img :src="getThumb(it)" loading="lazy" class="w-full aspect-video object-cover rounded bg-black">
+                            </button>
+                            <div class="min-w-0 flex-1">
+                                <div class="flex items-baseline gap-2">
+                                    <button @click="subsPlay(it)" class="font-semibold text-gray-100 hover:text-blue-300 text-left truncate min-w-0" x-text="it.title || it.filename"></button>
+                                    <span class="text-gray-500 whitespace-nowrap shrink-0" x-text="it.said.hits + (it.said.hits === 1 ? ' line' : ' lines')"></span>
+                                </div>
+                                <div x-show="Array.isArray(it.cast) && it.cast.length" class="text-xs text-gray-500 truncate" x-text="Array.isArray(it.cast) ? it.cast.join(', ') : ''"></div>
+                                <div class="mt-1 space-y-0.5">
+                                    <template x-for="(l, k) in it.said.lines" :key="k">
+                                        <button @click="subsPlay(it, l)" class="flex gap-2 w-full text-left rounded px-1 py-0.5 hover:bg-gray-700" :title="'Play from ' + formatTime(l.start)">
+                                            <span class="text-blue-300 font-mono text-xs pt-0.5 shrink-0 w-14 text-right" x-text="formatTime(l.start)"></span>
+                                            <span class="text-gray-300 min-w-0 break-words" x-html="subsHtml(l.text)"></span>
+                                        </button>
+                                    </template>
+                                    <button x-show="!it.said.all && it.said.hits > it.said.lines.length" @click="subsAllLines(it)" class="text-xs text-blue-300 hover:text-blue-200 px-1"
+                                            x-text="'Show all ' + it.said.hits + ' lines'"></button>
+                                </div>
+                            </div>
+                        </div>
+                    </template>
+                    <div x-show="subs.items.length < subs.total" class="text-center">
+                        <button @click="subsSearch(subs.page + 1)" :disabled="!!subs.loading" class="px-4 py-2 rounded bg-gray-700 hover:bg-gray-600 disabled:opacity-40 text-white"
+                                x-text="'Load more (' + (subs.total - subs.items.length).toLocaleString() + ' to go)'"></button>
+                    </div>
+                </div>
+            </div>
+        </div>
+
         <div x-show="modals.playHistory" x-cloak class="fixed inset-0 bg-gray-900 flex flex-col text-sm" :class="phUnder() ? 'z-[45]' : 'z-[80]'"
              @click="ph.colMenu = null" @mousedown="ph.under = false">
             <div class="px-4 py-3 border-b border-gray-700 bg-gray-800 flex flex-wrap items-center gap-3 shrink-0">

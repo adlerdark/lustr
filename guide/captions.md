@@ -9,6 +9,21 @@ lustr can show captions (subtitles) in the player, in two ways:
 
 When a video has captions, the player's **CC** button turns them on and picks the language. If it has none, the CC button offers **CC: make captions**. The video goes to the front of the queue, and the CC menu appears once they're ready.
 
+## Searching what's said
+
+**💬** in the top bar (on a phone, under **⋯**) opens **Subtitle search**. It finds the videos where something is said, from their captions:
+
+- `hello there`: both words, anywhere in the video. `"hello there"`: that phrase. `danc*`: dance, dancing, dancer… `-word`: leaves out videos that say it.
+- Whole words are matched, ignoring capitals and accents (`cafe` finds “Café”).
+- It searches the open library, or **All libraries**. Your display settings apply, as in the grid.
+- The videos with the most matching lines come first, each with its first few lines. **Show all … lines** lists the rest.
+- Click a line to play the video from just before it, with captions on in that language. Close the video to get back to your results.
+- **Show in the library** turns the search into `said:` keywords in the library search box, so you can sort, filter and select the videos.
+
+In the library search box, `said:hello` or `said:"hello there"` finds the same videos and goes with any other filter. `said:a said:b` means both, and `said:a OR said:b` means either.
+
+Only videos with captions can be found. When a video's captions are made, replaced or removed, the search follows straight away. Whisper's captions can mishear names and unusual words.
+
 ## How captions look
 
 **Settings → Captions → How captions look** sets the look for everyone, in both players:
