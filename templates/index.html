@@ -1115,7 +1115,7 @@
                       subs: [['overview', 'Overview'], ['tagmap', 'Tag mappings'], ['sites', 'Site Linking'], ['links', 'Linked videos']] },
                     { id: 'maintenance', label: 'Maintenance', group: 'Data', icon: '🧹', wide: true,
                       subs: [['overview', 'Overview'], ['deleted', 'Deleted & moved files'], ['cast', 'Performers with no videos'],
-                             ['spell', 'Same performer, different spelling'], ['gender', 'Gender check'], ['tags', 'Tag cleanup'], ['corrupt', 'Corrupt files'], ['backups', 'Backups'], ['report', 'Problem report']] },
+                             ['spell', 'Same performer, different spelling'], ['gender', 'Gender check'], ['tags', 'Tag cleanup'], ['corrupt', 'Corrupt files'], ['backups', 'Backups'], ['logs', 'Logs'], ['report', 'Problem report']] },
                     { id: 'importexport', label: 'Import / Export', group: 'Data', icon: '📁' },
                 ],
                 // Settings -> File Cleanup (file_plans.py, host_paths.py): mark duplicates / moves, write host scripts
@@ -1170,6 +1170,7 @@
                          deleted: { rows: [], total: 0, page: 1, per_page: 200, library: '', reason: '', q: '', libraries: {}, selected: {}, loading: false },
                          cast: { rows: [], selected: {}, loading: false },
                          report: { text: '', redact: true, loading: false, level: 'INFO', issueUrl: '', copied: false, seq: 0 },   // support.py
+                         logs: { lines: [], offset: null, live: true, show: 'all', q: '', hideAccess: true, error: '', size: 0 },   // the live log (support.py /log)
                          corrupt: { rows: [], selected: {}, loading: false, loaded: false },   // videos tagged corrupt.file (corrupt.py)
                          spell: { groups: [], keep: {}, loading: false },      // same performer, different spelling
                          gender: { rows: [], ignored: [], counts: {}, kind: '', selected: {}, open: {}, showIgnored: false, loading: false },   // gender_check.py
@@ -11706,6 +11707,7 @@ No metadata is changed.`)) return;
 
                 async maintShow(view) {
                     this.maint.view = view;
+                    if (view === 'logs') this.logsStart(); else this.logsStop();
                     if (view === 'deleted') await this.maintLoadDeleted(1);
                     if (view === 'cast') await this.maintLoadCast();
                     if (view === 'spell') await this.maintLoadSpell();
@@ -11715,6 +11717,56 @@ No metadata is changed.`)) return;
                     if (view === 'corrupt') await this.corruptLoad();
                     if (view === 'report') await this.reportLoad();
                 },
+
+                // ----- Logs (support.py /log, /logs.zip): a live view of lustr.log -----
+                async logsStart() {
+                    const L = this.maint.logs;
+                    Object.assign(L, { lines: [], offset: null, error: '' });
+                    try { this.maint.report.level = (await this.maintGet('/api/support/log-level')).level; } catch (e) { /* shown by the poll */ }
+                    await this.logsPoll(true);
+                    clearInterval(this._logsTimer);
+                    this._logsTimer = setInterval(() => this.logsPoll(), 2000);
+                },
+                logsStop() { clearInterval(this._logsTimer); this._logsTimer = null; },
+                logsVisible() {
+                    return this.modals.settings && this.maint.view === 'logs' && (this.settingsLayout !== 'page' || this.settingsPage === 'maintenance');
+                },
+                async logsPoll(force = false) {
+                    const L = this.maint.logs;
+                    if (!this.logsVisible()) { if (!force) this.logsStop(); return; }
+                    if (!force && (!L.live || document.hidden || L.busy)) return;
+                    L.busy = true;
+                    try {
+                        const r = await (await fetch('/api/support/log' + (L.offset === null ? '' : '?offset=' + L.offset))).json();
+                        if (r.detail) throw new Error(r.detail);
+                        const el = document.getElementById('logsView');
+                        const atEnd = !el || el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+                        if (r.restarted) L.lines = [];
+                        if (r.text) {
+                            let last = L.lines.length ? L.lines[L.lines.length - 1].lv : 'INFO';
+                            for (const t of r.text.replace(/\n$/, '').split('\n')) {
+                                const m = t.match(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d (DEBUG|INFO|WARNING|ERROR|CRITICAL)\s+(\S+):/);
+                                if (m) last = m[1];                                 // a traceback's lines go with the line before them
+                                L.lines.push({ t, lv: m ? m[1] : last, access: !!(m && m[2] === 'uvicorn.access') || (!m && L.lines.length && L.lines[L.lines.length - 1].access) });
+                            }
+                            if (L.lines.length > 3000) L.lines.splice(0, L.lines.length - 3000);
+                        }
+                        Object.assign(L, { offset: r.offset, size: r.size, error: '' });
+                        if (atEnd) this.$nextTick(() => { const v = document.getElementById('logsView'); if (v) v.scrollTop = v.scrollHeight; });
+                    } catch (e) { L.error = 'Could not read the log: ' + e.message; }
+                    L.busy = false;
+                },
+                logsShown() {
+                    const L = this.maint.logs, q = (L.q || '').toLowerCase();
+                    const want = L.show === 'errors' ? ['ERROR', 'CRITICAL'] : L.show === 'problems' ? ['WARNING', 'ERROR', 'CRITICAL'] : null;
+                    return L.lines.filter(l => (!want || want.includes(l.lv)) && !(L.hideAccess && l.access) && (!q || l.t.toLowerCase().includes(q)));
+                },
+                logsHtml() {
+                    const esc = t => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+                    const cls = { DEBUG: 'text-gray-500', WARNING: 'text-amber-300', ERROR: 'text-red-400', CRITICAL: 'text-red-400' };
+                    return this.logsShown().map(l => cls[l.lv] ? `<span class="${cls[l.lv]}">${esc(l.t)}</span>` : esc(l.t)).join('\n');
+                },
+                logsDownload() { window.location.href = '/api/support/logs.zip'; },
 
                 // ----- Problem report (support.py) -----
                 async reportLoad() {
@@ -21728,7 +21780,7 @@ No metadata is changed.`)) return;
                         <!-- Database Maintenance (db_maintenance.py) -->
                         <div x-show="toolsActiveTab === 'cleanup'" class="space-y-3 text-sm">
                             <div class="flex flex-wrap gap-2 items-center">
-                                <template x-for="[k, label] in [['overview', 'Overview'], ['deleted', 'Deleted & moved files'], ['cast', 'Performers with no videos'], ['spell', 'Same performer, different spelling'], ['gender', 'Gender check'], ['tags', 'Tag cleanup'], ['corrupt', 'Corrupt files'], ['backups', 'Backups'], ['report', 'Problem report']]" :key="k">
+                                <template x-for="[k, label] in [['overview', 'Overview'], ['deleted', 'Deleted & moved files'], ['cast', 'Performers with no videos'], ['spell', 'Same performer, different spelling'], ['gender', 'Gender check'], ['tags', 'Tag cleanup'], ['corrupt', 'Corrupt files'], ['backups', 'Backups'], ['logs', 'Logs'], ['report', 'Problem report']]" :key="k">
                                     <button x-show="settingsLayout !== 'page'" @click="maintShow(k)" class="px-3 py-1 rounded text-xs"
                                             :class="maint.view === k ? 'bg-blue-600 text-white' : 'bg-gray-700 text-gray-300 hover:bg-gray-600'" x-text="label"></button>
                                 </template>
@@ -22172,6 +22224,41 @@ No metadata is changed.`)) return;
                             </div>
 
                             <!-- Problem report (support.py) -->
+                            <!-- Logs: lustr.log as it's written (support.py /log), the log level, all logs as a zip -->
+                            <div x-show="maint.view === 'logs'" class="space-y-2 text-xs">
+                                <div class="flex flex-wrap items-center gap-2">
+                                    <button @click="maint.logs.live = !maint.logs.live; if (maint.logs.live) logsPoll(true)" class="px-3 py-1.5 rounded"
+                                            :class="maint.logs.live ? 'bg-green-700 hover:bg-green-600 text-white' : 'bg-gray-700 hover:bg-gray-600'"
+                                            x-text="maint.logs.live ? '● Live' : '⏸ Paused'" title="Live: new lines appear as they're written"></button>
+                                    <select x-model="maint.logs.show" class="bg-gray-900 border border-gray-700 rounded px-1 py-1">
+                                        <option value="all">Everything</option>
+                                        <option value="problems">Warnings and errors</option>
+                                        <option value="errors">Errors only</option>
+                                    </select>
+                                    <input type="search" x-model="maint.logs.q" placeholder="Filter lines…" class="bg-gray-900 border border-gray-700 rounded px-2 py-1 w-48">
+                                    <label class="flex items-center gap-1 cursor-pointer text-gray-300"><input type="checkbox" class="rounded" x-model="maint.logs.hideAccess"> Hide page requests</label>
+                                    <button @click="maint.logs.lines = []" class="px-2 py-1.5 rounded bg-gray-700 hover:bg-gray-600" title="Clear this view (the log itself stays)">Clear view</button>
+                                    <div class="flex-1"></div>
+                                    <button @click="logsDownload()" class="px-3 py-1.5 rounded bg-blue-700 hover:bg-blue-600" title="lustr.log, ffmpeg.log and their older parts, as a zip">⬇ Download all logs (.zip)</button>
+                                </div>
+                                <p x-show="maint.logs.error" class="text-red-400" x-text="maint.logs.error"></p>
+                                <pre id="logsView" class="h-[50vh] overflow-auto bg-gray-900 border border-gray-700 rounded p-2 font-mono text-[11px] leading-snug text-gray-300 whitespace-pre select-text"
+                                     x-html="logsHtml()"></pre>
+                                <p class="text-gray-500" x-text="logsShown().length.toLocaleString() + ' of the last ' + maint.logs.lines.length.toLocaleString() + ' lines' + (maint.logs.size ? ' · lustr.log is ' + (maint.logs.size / 1048576).toFixed(1) + ' MB' : '')"></p>
+                                <div class="bg-gray-900 p-3 rounded space-y-2">
+                                    <div class="flex flex-wrap items-center gap-2">
+                                        <span class="font-bold text-sm text-gray-200 mr-2">How much is logged</span>
+                                        <template x-for="[lv, label] in [['WARNING', 'Problems only'], ['INFO', 'Normal'], ['DEBUG', 'Detailed']]" :key="lv">
+                                            <button @click="reportSetLevel(lv)" class="px-2 py-1 rounded"
+                                                    :class="maint.report.level === lv ? 'bg-blue-600 text-white' : 'bg-gray-700 text-gray-300 hover:bg-gray-600'" x-text="label"></button>
+                                        </template>
+                                    </div>
+                                    <p class="text-gray-500">Detailed helps to track down a problem; switch back to Normal afterwards. The logs show your file names and the addresses of the devices that use lustr,
+                                        so to share them, use the <button @click="maintShow('report')" class="text-blue-300 hover:text-blue-200 underline">Problem report</button> - it hides names, titles and paths.
+                                        The log files are in lustr's data folder (<span class="font-mono">logs/</span>); each grows to 5 MB, and the 5 before it are kept.</p>
+                                </div>
+                            </div>
+
                             <div x-show="maint.view === 'report'" class="space-y-3 text-xs">
                                 <p class="text-gray-400">Something not working? This report has what's needed to look into it: lustr's version and system, the database's health,
                                     background jobs, recent errors and the end of the log. Attach it to an issue on GitHub.</p>

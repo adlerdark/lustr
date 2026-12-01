@@ -105,6 +105,78 @@ def set_log_level(body: LevelBody, request: Request):
         raise HTTPException(status_code=400, detail=str(e))
 
 
+# ---------- the logs (Settings -> Maintenance -> Logs) ----------
+# Logged-in browsers only (not a paired TV): the logs show your file paths and the addresses of
+# the devices that use lustr. Nothing secret is logged (no passwords, keys or session tokens).
+LOG_CHUNK = 512 * 1024
+
+
+def _browser_only(request):
+    from helpers import check_session
+    s = check_session(request)
+    if not s:
+        raise HTTPException(status_code=401, detail='Not logged in')
+    if s[1] != 'browser':
+        raise HTTPException(status_code=403, detail='Logs are only shown in a browser')
+
+
+def read_log_from(offset=None, path=None, first=256 * 1024):
+    """The log from a byte offset on (the live viewer's next poll), or its last `first` bytes (offset None,
+    or the file was rotated meanwhile). -> {text, offset, size, restarted}"""
+    path = path or logger.APP_LOG_FILE
+    try:
+        size = os.path.getsize(path)
+    except OSError:
+        return {'text': '', 'offset': 0, 'size': 0, 'restarted': offset is not None}
+    restarted = offset is not None and (offset < 0 or offset > size)
+    if offset is None or restarted:
+        start = max(0, size - first)
+    else:
+        start = max(offset, size - LOG_CHUNK)              # far behind: just the newest part
+    with open(path, 'rb') as f:
+        f.seek(start)
+        data = f.read(size - start)
+    if start and start != offset:                          # not from the middle of a line
+        k = data.find(b'\n') + 1
+        data, start = data[k:], start + k
+    cut = data.rfind(b'\n') + 1                           # a line still being written comes next time
+    return {'text': data[:cut].decode('utf-8', errors='replace'), 'offset': start + cut, 'size': size, 'restarted': restarted}
+
+
+@router.get('/log')
+def get_log(request: Request, offset: Optional[int] = None):
+    _browser_only(request)
+    return {**read_log_from(offset), 'level': logger.current_level()}
+
+
+def _log_files():
+    d = logger.LOG_DIR
+    try:
+        return sorted(os.path.join(d, f) for f in os.listdir(d)
+                      if re.match(r'^(lustr|ffmpeg)\.log(\.\d+)?$', f) and os.path.isfile(os.path.join(d, f)))
+    except OSError:
+        return []
+
+
+@router.get('/logs.zip')
+def logs_zip(request: Request):
+    """Every log file (lustr.log, ffmpeg.log and their older parts) in one zip."""
+    _browser_only(request)
+    import io
+    import zipfile
+    from fastapi.responses import Response
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as z:
+        for f in _log_files():
+            try:
+                z.write(f, os.path.basename(f))
+            except OSError:
+                pass
+    name = f"lustr-logs-{VERSION}-{datetime.now().strftime('%Y%m%d-%H%M')}.zip"
+    return Response(buf.getvalue(), media_type='application/zip',
+                    headers={'Content-Disposition': f'attachment; filename="{name}"'})
+
+
 # ---------- the report ----------
 @router.get('/report')
 def report_json(request: Request, redact: bool = True):

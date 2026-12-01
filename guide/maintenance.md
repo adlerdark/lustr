@@ -23,6 +23,7 @@ The **Overview** shows the state of the database: how many videos and files, del
 | **Tag cleanup** | Malformed values, nationality words stored as ethnicities, sites spelled several ways, sites with capitals or spaces (renamed to lowercase with periods; you can edit the new name) and sites no video uses. Everything is ticked; untick what you want to keep, then apply. |
 | **Corrupt files** | Videos marked as corrupt. See [Corrupt files](corrupt.md). |
 | **Backups** | See below. |
+| **Logs** | lustr's log as it's written, and all log files to download. See [Logs](#logs). |
 | **Problem report** | Everything needed to look into a problem, ready to attach to a GitHub issue. See [Problem report](#problem-report). |
 
 ## Backups
@@ -44,6 +45,17 @@ The backups are in the `backups` folder inside lustr's data folder. To go back t
 About twice a day the server asks GitHub for the list of lustr versions. When a newer one is out, an **Update available** notice appears at the bottom of the sidebar, under 🎞 Clips. Click it to open the new version on GitHub, then upgrade as the [README](https://github.com/adlerdark/lustr#upgrading) describes. Once you're running it, the notice goes away.
 
 To check straight away, use **☰ → Check for Updates** in the top bar; the answer appears right in the menu. To turn the automatic check off, untick **Check GitHub for new versions** in **Settings → Maintenance → Overview**.
+
+## Logs
+
+**Settings → Maintenance → Logs** shows lustr's log as it's written:
+
+- **● Live** adds new lines every couple of seconds; click it to pause.
+- Show **Everything**, **Warnings and errors** or **Errors only**, filter the lines by text, and **Hide page requests** (the browser's requests to lustr, on by default).
+- **⬇ Download all logs (.zip)**: `lustr.log`, `ffmpeg.log` and their older parts.
+- **How much is logged**: *Problems only*, *Normal* (the default) or *Detailed*, the same setting as in the Problem report.
+
+The logs show your file names and the addresses of the devices that use lustr (no passwords or keys), so they're only shown in a logged-in browser, not on a TV. To share them, use the Problem report below, which hides names.
 
 ## Problem report
 
