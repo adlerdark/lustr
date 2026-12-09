@@ -2540,6 +2540,7 @@
                     await this.authInit();
                     
                     if (this.isLoggedIn) {
+                        this.appsLoad();                        // Settings -> Other apps: Convert in Xcode needs its address
                         TimerManager.start();
                     }                
                     
@@ -9741,7 +9742,8 @@ No metadata is changed.`)) return;
                         const d = await (await fetch('/api/apps')).json();
                         if (!d.success) throw new Error(d.error || 'Could not load the apps');
                         const old = Object.fromEntries(O.list.map(a => [a.id, a]));
-                        O.list = d.apps.map(a => ({ ...a, edit: a.url, busy: false, msg: '', state: '',
+                        O.list = d.apps.map(a => ({ ...a, edit: a.url, busy: false, msg: '', state: '', checks: {},
+                                                    savedFolders: JSON.stringify(a.folders || []),
                                                     ...(old[a.id] && old[a.id].edit !== old[a.id].url ? { edit: old[a.id].edit } : {}) }));
                         O.err = ''; O.loaded = true;
                     } catch (e) { O.err = e.message; }
@@ -9752,16 +9754,18 @@ No metadata is changed.`)) return;
                     if (!u.includes('://')) u = 'http://' + u;
                     return u.replace(/\/+$/, '');
                 },
-                appsDirty(a) { return this.appsUrl(a.edit) !== a.url; },
+                appsDirty(a) { return this.appsUrl(a.edit) !== a.url || (!!a.folders && JSON.stringify(a.folders) !== a.savedFolders); },
                 async appsSave(a) {
                     a.busy = true; a.msg = ''; a.state = '';
-                    const apps = Object.fromEntries(this.otherApps.list.map(x => [x.id, { url: x.id === a.id ? a.edit : x.url }]));
+                    const apps = Object.fromEntries(this.otherApps.list.map(x => [x.id, x.id === a.id ? { url: a.edit, folders: a.folders }
+                                                                                       : { url: x.url, folders: JSON.parse(x.savedFolders || '[]') }]));
                     try {
                         const d = await (await fetch('/api/apps', { method: 'POST', headers: { 'Content-Type': 'application/json' },
                                                                     body: JSON.stringify({ apps }) })).json();
                         if (!d.success) throw new Error(d.error || 'Could not save');
                         const saved = d.apps.find(x => x.id === a.id);
                         a.url = a.edit = saved ? saved.url : '';
+                        if (saved && saved.folders) { a.folders = saved.folders; a.savedFolders = JSON.stringify(saved.folders); }
                         if (a.url) { a.busy = false; return this.appsTest(a); }
                         a.msg = 'Address removed.'; a.state = 'ok';
                     } catch (e) { a.msg = e.message; a.state = 'err'; }
@@ -9787,6 +9791,50 @@ No metadata is changed.`)) return;
                                                    : 'Could not connect. Check the address and port, and that ' + a.name + ' is running.';
                         a.state = 'err';
                     } finally { clearTimeout(timer); a.busy = false; }
+                },
+
+                // --- Convert in Xcode: open Xcode's /import page in a new tab with the files (Xcode's own paths) ---
+                // A form POST from the page, so the browser handles Xcode's login. Xcode shows its Convert dialog; nothing
+                // is queued until you press Queue there. lustr itself never writes to your files.
+                xcodeApp() { return this.otherApps.list.find(a => a.id === 'xcode' && a.url) || null; },
+                xcodePath(path, folders) {                      // as companion_apps.to_app: the longest matching folder wins
+                    let best = null;
+                    for (const f of folders || []) {
+                        const a = f.lustr.replace(/\/+$/, '');
+                        if ((path === a || path.startsWith(a + '/')) && (!best || a.length > best.lustr.replace(/\/+$/, '').length)) best = f;
+                    }
+                    return best ? best.xcode.replace(/\/+$/, '') + path.slice(best.lustr.replace(/\/+$/, '').length) : path;
+                },
+                xcodeSend(paths, check = false, win = null) {
+                    const a = this.xcodeApp();
+                    if (!a || !paths.length) return;
+                    const folders = JSON.parse(a.savedFolders || '[]');
+                    const name = 'xcode-' + Date.now();
+                    if (win) win.name = name;                   // the tab opened during the click gets the form
+                    const form = Object.assign(document.createElement('form'), { method: 'POST', action: a.url + '/import', target: name });
+                    for (const [k, v] of [['paths', paths.map(p => this.xcodePath(p, folders)).join('\n')], ['source', 'lustr'], ['check', check ? '1' : '']]) {
+                        form.appendChild(Object.assign(document.createElement('input'), { type: 'hidden', name: k, value: v }));
+                    }
+                    document.body.appendChild(form);
+                    form.submit();
+                    form.remove();
+                },
+                convertSelectedInXcode() {
+                    const paths = Array.from(this.selectedPaths);
+                    this.activeMenu = null;
+                    this.xcodeSend(paths);
+                },
+                // Folders -> Check: send one video lustr has under this folder; Xcode's tab says whether it can see it
+                async xcodeCheckFolder(a, f) {
+                    if (this.appsDirty(a)) { a.checks[f.lustr] = 'Save first.'; return; }
+                    const win = window.open('', '_blank');          // now, while it's still your click (popup blockers)
+                    a.checks[f.lustr] = 'Finding a video…';
+                    try {
+                        const d = await (await fetch('/api/apps/sample?folder=' + encodeURIComponent(f.lustr))).json();
+                        if (!d.success) throw new Error(d.error || 'No video found');
+                        this.xcodeSend([d.path], true, win);
+                        a.checks[f.lustr] = 'Sent ' + d.path.split('/').pop() + ' — see the Xcode tab.';
+                    } catch (e) { if (win) win.close(); a.checks[f.lustr] = e.message; }
                 },
 
                 // ===== Settings -> File Cleanup (file_plans.py, host_paths.py) =====
@@ -19226,6 +19274,10 @@ No metadata is changed.`)) return;
                 <span>Open in VLC</span>
             </button>
             <div x-show="isVlcConfigured" class="border-t border-gray-700 my-1"></div>
+            <button x-show="!!xcodeApp()" @click="convertSelectedInXcode()"
+                    title="Open Xcode in a new tab with these files in its Convert dialog (Settings → Other apps)"
+                    class="w-full text-left px-4 py-2 hover:bg-blue-600 text-sky-300"
+                    x-text="'🎞️ Convert in Xcode' + (selectedPaths.size > 1 ? ' (' + selectedPaths.size + ')' : '') + '…'"></button>
             <button @click="openMetadataEditor" class="w-full text-left px-4 py-2 hover:bg-blue-600">Edit Metadata</button>
             <button @click="mergeMetadata" class="w-full text-left px-4 py-2 hover:bg-blue-600 text-purple-400" x-show="selectedPaths.size >= 2">Merge Metadata</button>
             <button @click="clearMetadata" class="w-full text-left px-4 py-2 hover:bg-red-600 text-red-400">Clear Metadata</button>
@@ -23343,6 +23395,27 @@ No metadata is changed.`)) return;
                                     <a :href="a.url || null" target="_blank" rel="noopener noreferrer"
                                        :class="a.url ? 'bg-green-700 hover:bg-green-600 text-white' : 'bg-gray-800 text-gray-500 pointer-events-none'"
                                        class="text-sm px-3 py-1.5 rounded" :title="a.url ? 'Open ' + a.url + ' in a new tab' : 'Save an address first'">Open ↗</a>
+                                </div>
+                                <div x-show="!!a.folders" class="space-y-1.5 pt-1">
+                                    <p class="text-xs text-gray-400 font-semibold">Folders</p>
+                                    <p class="text-xs text-gray-500">Where Xcode sees each of lustr's folders: the Xcode side of the same volume in its compose file.
+                                        Leave a folder as it is if both containers use the same path.</p>
+                                    <template x-for="f in (a.folders || [])" :key="f.lustr">
+                                        <div class="space-y-0.5">
+                                            <div class="flex items-center gap-2">
+                                                <span class="w-36 shrink-0 font-mono text-sm text-cyan-400 truncate" :title="'lustr: ' + f.lustr" x-text="f.lustr"></span>
+                                                <span class="text-gray-500">&rarr;</span>
+                                                <input type="text" x-model="f.xcode" :placeholder="f.lustr"
+                                                       class="flex-1 min-w-0 bg-gray-800 border border-gray-600 rounded px-2 py-1 text-sm font-mono focus:border-blue-500 outline-none">
+                                                <button @click="xcodeCheckFolder(a, f)" :disabled="!a.url"
+                                                        class="text-xs bg-gray-700 hover:bg-gray-600 disabled:opacity-40 px-2 py-1 rounded"
+                                                        title="Send one video from this folder to Xcode; its tab says whether Xcode can see it">Check</button>
+                                            </div>
+                                            <p x-show="!!a.checks[f.lustr]" class="text-xs text-gray-400 pl-40" x-text="a.checks[f.lustr]"></p>
+                                        </div>
+                                    </template>
+                                    <p class="text-xs text-gray-500">Then right-click videos → <span class="text-gray-300">🎞️ Convert in Xcode…</span>. Xcode opens with them in its
+                                        Convert dialog; nothing is queued until you press Queue there. Xcode needs write access to these folders.</p>
                                 </div>
                                 <p x-show="!!a.msg" class="text-xs"
                                    :class="{ 'text-green-400': a.state === 'ok', 'text-red-400': a.state === 'err', 'text-yellow-400': a.state === 'warn', 'text-gray-400': !a.state }"

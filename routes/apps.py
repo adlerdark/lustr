@@ -6,6 +6,7 @@ from fastapi import APIRouter
 from pydantic import BaseModel
 
 import companion_apps
+from config import MEDIA_ROOTS
 
 router = APIRouter(prefix='/api/apps', tags=['other apps'])
 _model = None
@@ -22,7 +23,7 @@ class AppsBody(BaseModel):
 
 @router.get('')
 def apps_get():
-    return {'success': True, 'apps': companion_apps.listing(_model.db.get_connection())}
+    return {'success': True, 'apps': companion_apps.listing(_model.db.get_connection(), MEDIA_ROOTS)}
 
 
 @router.post('')
@@ -32,4 +33,11 @@ def apps_save(body: AppsBody):
         companion_apps.save(conn, body.apps)
     except ValueError as e:
         return {'success': False, 'error': str(e)}
-    return {'success': True, 'apps': companion_apps.listing(conn)}
+    return {'success': True, 'apps': companion_apps.listing(conn, MEDIA_ROOTS)}
+
+
+@router.get('/sample')
+def apps_sample(folder: str):
+    """A video under this lustr folder, for Settings -> Other apps -> Xcode -> Folders -> Check."""
+    path = companion_apps.sample_file(_model.db.get_connection(), folder)
+    return {'success': bool(path), 'path': path, **({} if path else {'error': f'lustr has no videos under {folder}'})}

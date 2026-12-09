@@ -57,5 +57,43 @@ class SaveLoad(unittest.TestCase):
         self.assertEqual(ca.get(c), {'xcode': {'url': 'http://a:1'}})   # nothing changed
 
 
+class Folders(unittest.TestCase):
+    MAP = [{'lustr': '/media', 'xcode': '/media1'}, {'lustr': '/media/big', 'xcode': '/big'}]
+
+    def test_to_app(self):
+        self.assertEqual(ca.to_app('/media/a/b.mkv', self.MAP), '/media1/a/b.mkv')
+        self.assertEqual(ca.to_app('/media/big/x.mp4', self.MAP), '/big/x.mp4')           # longest wins
+        self.assertEqual(ca.to_app('/media/bigger/x.mp4', self.MAP), '/media1/bigger/x.mp4')
+        self.assertEqual(ca.to_app('/media0/x.mp4', self.MAP), '/media0/x.mp4')           # not listed: as it is
+
+    def test_normalize(self):
+        self.assertEqual(ca.normalize_folders([{'lustr': '/media/', 'xcode': '//media1/'}, {'lustr': '/media0', 'xcode': '/media0'},
+                                               {'lustr': '/x', 'xcode': ''}]),
+                         [{'lustr': '/media', 'xcode': '/media1'}])                       # same path / blank: no entry
+        with self.assertRaises(ValueError):
+            ca.normalize_folders([{'lustr': '/media', 'xcode': 'media1'}])
+        with self.assertRaises(ValueError):
+            ca.normalize_folders([{'lustr': '/a', 'xcode': '/b'}, {'lustr': '/a/', 'xcode': '/c'}])
+
+    def test_listing_rows_and_save(self):
+        c = _conn()
+        x = {a['id']: a for a in ca.listing(c, ['/media', '/media0'])}['xcode']
+        self.assertEqual(x['folders'], [{'lustr': '/media', 'xcode': '/media'}, {'lustr': '/media0', 'xcode': '/media0'}])
+        ca.save(c, {'xcode': {'url': 'h:8484', 'folders': [{'lustr': '/media0', 'xcode': '/library'}, {'lustr': '/media', 'xcode': '/media'}]}})
+        self.assertEqual(ca.get(c)['xcode']['folders'], [{'lustr': '/media0', 'xcode': '/library'}])
+        x = {a['id']: a for a in ca.listing(c, ['/media', '/media0'])}['xcode']
+        self.assertEqual(x['folders'], [{'lustr': '/media', 'xcode': '/media'}, {'lustr': '/media0', 'xcode': '/library'}])
+        self.assertNotIn('folders', {a['id']: a for a in ca.listing(c, ['/media'])}['dlp-ui'])
+
+    def test_sample_file(self):
+        c = _conn()
+        c.execute('CREATE TABLE file_versions (path TEXT PRIMARY KEY, video_id TEXT, is_preferred INTEGER)')
+        c.executemany('INSERT INTO file_versions VALUES (?, ?, ?)',
+                      [('/media0/a.mkv', '1', 0), ('/media0/b.mkv', '2', 1), ('/media00/c.mkv', '3', 1)])
+        self.assertEqual(ca.sample_file(c, '/media0/'), '/media0/b.mkv')
+        self.assertIsNone(ca.sample_file(c, '/media'))
+        self.assertIsNone(ca.sample_file(c, ''))
+
+
 if __name__ == '__main__':
     unittest.main()
