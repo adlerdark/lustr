@@ -11,7 +11,7 @@ environment variables override them:
 """
 import os
 
-VERSION = "1.11.0"
+VERSION = "1.10.0"
 
 # --- PATHS ---
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
