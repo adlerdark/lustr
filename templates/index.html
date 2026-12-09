@@ -1117,7 +1117,10 @@
                       subs: [['overview', 'Overview'], ['deleted', 'Deleted & moved files'], ['cast', 'Performers with no videos'],
                              ['spell', 'Same performer, different spelling'], ['gender', 'Gender check'], ['tags', 'Tag cleanup'], ['corrupt', 'Corrupt files'], ['backups', 'Backups'], ['logs', 'Logs'], ['report', 'Problem report']] },
                     { id: 'importexport', label: 'Import / Export', group: 'Data', icon: '📁' },
+                    { id: 'apps', label: 'Other apps', group: 'More', icon: '🧩' },
                 ],
+                // Settings -> Other apps (companion_apps.py): the companion apps and the addresses of your copies
+                otherApps: { list: [], loaded: false, err: '' },
                 // Settings -> File Cleanup (file_plans.py, host_paths.py): mark duplicates / moves, write host scripts
                 cl: { view: 'merged', maps: [], mapsSaved: '[]', mapsMsg: '', mapsErr: false, dataDir: '', libraries: {},
                       merged: { items: [], total: 0, markedFiles: 0, q: '', library: '', show: 'all', offset: 0, loading: false, err: '' },
@@ -9621,8 +9624,9 @@ No metadata is changed.`)) return;
                     this.tvLoadSessions();
                     if (this.settingsLayout !== 'page') {                       // the popup: the tab that holds that page
                         if (page) this.settingsTab = { thumbnails: 'thumbnails', player: 'player', captions: 'player', vlc: 'vlc', extdb: 'extdb',
-                                                       maintenance: 'tools', importexport: 'tools', appearance: 'appearance', files: 'files' }[page] || 'general';
+                                                       maintenance: 'tools', importexport: 'tools', appearance: 'appearance', files: 'files', apps: 'apps' }[page] || 'general';
                         if (page === 'files') this.clOpen();
+                        if (page === 'apps') this.appsLoad();
                         return;
                     }
                     this.settingsGo(this.settingsPage);
@@ -9688,6 +9692,7 @@ No metadata is changed.`)) return;
                     else if (id === 'account') this.tvLoadSessions();
                     else if (id === 'importexport') this.toolsActiveTab = 'import-export';
                     else if (id === 'files') this.clOpen(sub);
+                    else if (id === 'apps') this.appsLoad();
                     else if (id === 'maintenance') {
                         this.toolsActiveTab = 'cleanup';
                         this.maintLoad();
@@ -9725,6 +9730,63 @@ No metadata is changed.`)) return;
                     const el = this.$refs.settingsPanel;                      // a moved popup goes back to the middle
                     if (el) Object.assign(el.style, { position: '', left: '', top: '', margin: '', width: '' });
                     if (v === 'page') this.settingsGo('appearance'); else this.settingsTab = 'appearance';
+                },
+
+                // ===== Settings -> Other apps (companion_apps.py, routes/apps.py) =====
+                // A card per app: what it does, its GitHub page, and the address of your copy (saved on the server).
+                // Test and Open run in this browser, so the address is the one this browser reaches the app at.
+                async appsLoad() {
+                    const O = this.otherApps;
+                    try {
+                        const d = await (await fetch('/api/apps')).json();
+                        if (!d.success) throw new Error(d.error || 'Could not load the apps');
+                        const old = Object.fromEntries(O.list.map(a => [a.id, a]));
+                        O.list = d.apps.map(a => ({ ...a, edit: a.url, busy: false, msg: '', state: '',
+                                                    ...(old[a.id] && old[a.id].edit !== old[a.id].url ? { edit: old[a.id].edit } : {}) }));
+                        O.err = ''; O.loaded = true;
+                    } catch (e) { O.err = e.message; }
+                },
+                appsUrl(u) {                                    // as companion_apps.normalize_url: '' when blank
+                    u = String(u || '').trim();
+                    if (!u) return '';
+                    if (!u.includes('://')) u = 'http://' + u;
+                    return u.replace(/\/+$/, '');
+                },
+                appsDirty(a) { return this.appsUrl(a.edit) !== a.url; },
+                async appsSave(a) {
+                    a.busy = true; a.msg = ''; a.state = '';
+                    const apps = Object.fromEntries(this.otherApps.list.map(x => [x.id, { url: x.id === a.id ? a.edit : x.url }]));
+                    try {
+                        const d = await (await fetch('/api/apps', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                                                                    body: JSON.stringify({ apps }) })).json();
+                        if (!d.success) throw new Error(d.error || 'Could not save');
+                        const saved = d.apps.find(x => x.id === a.id);
+                        a.url = a.edit = saved ? saved.url : '';
+                        if (a.url) { a.busy = false; return this.appsTest(a); }
+                        a.msg = 'Address removed.'; a.state = 'ok';
+                    } catch (e) { a.msg = e.message; a.state = 'err'; }
+                    a.busy = false;
+                },
+                // Can this browser reach it? A no-cors request can't read the answer (the app doesn't allow
+                // other sites to), but it only fails when nothing answers: a login prompt still counts as there.
+                async appsTest(a) {
+                    const url = this.appsUrl(a.edit);
+                    if (!url) return;
+                    a.busy = true; a.msg = 'Testing…'; a.state = '';
+                    if (location.protocol === 'https:' && url.startsWith('http:')) {
+                        a.msg = 'lustr is open over https, so this browser won\'t test an http address. Open may still work.';
+                        a.state = 'warn'; a.busy = false; return;
+                    }
+                    const ctl = new AbortController();
+                    const timer = setTimeout(() => ctl.abort(), 6000);
+                    try {
+                        await fetch(url + '/', { mode: 'no-cors', cache: 'no-store', signal: ctl.signal });
+                        a.msg = 'Connected: ' + url + ' answers from this browser.'; a.state = 'ok';
+                    } catch (e) {
+                        a.msg = ctl.signal.aborted ? 'No answer after 6 seconds. Check the address and port, and that ' + a.name + ' is running.'
+                                                   : 'Could not connect. Check the address and port, and that ' + a.name + ' is running.';
+                        a.state = 'err';
+                    } finally { clearTimeout(timer); a.busy = false; }
                 },
 
                 // ===== Settings -> File Cleanup (file_plans.py, host_paths.py) =====
@@ -20886,6 +20948,11 @@ No metadata is changed.`)) return;
                             :class="settingsTab === 'appearance' ? 'border-blue-500 text-white' : 'border-transparent text-gray-400 hover:text-gray-200'">
                         🎨 Appearance
                     </button>
+                    <button @click="settingsTab = 'apps'; appsLoad()"
+                            class="px-4 py-3 text-sm font-medium border-b-2 transition-colors"
+                            :class="settingsTab === 'apps' ? 'border-blue-500 text-white' : 'border-transparent text-gray-400 hover:text-gray-200'">
+                        🧩 Other apps
+                    </button>
                 </div>
                 
                 <!-- Tab Content -->
@@ -23245,6 +23312,46 @@ No metadata is changed.`)) return;
                                 <span class="font-mono">server-path:lustr-path</span>, e.g. <span class="font-mono">/mnt/videos:/media:ro</span>.
                                 A network share mounted on the server needs the server's mount folder, not the NAS's own path. The longest matching folder wins.</p>
                         </div>
+                    </div>
+
+                    <!-- Settings -> Other apps (companion_apps.py): description, GitHub page, your copy's address, Test / Open -->
+                    <div x-show="sShow('apps', 'apps')" class="space-y-4">
+                        <p class="text-sm text-gray-400">Other self-hosted apps from the same author that work well alongside lustr.
+                            Each runs in its own Docker container. If you run one, enter its address to open it from here.</p>
+                        <p x-show="otherApps.err" class="text-sm text-red-400" x-text="otherApps.err"></p>
+                        <template x-for="a in otherApps.list" :key="a.id">
+                            <div class="bg-gray-900 p-4 rounded border border-gray-700 space-y-3">
+                                <div class="flex items-start gap-3">
+                                    <span class="text-2xl leading-none" x-text="a.icon"></span>
+                                    <div class="flex-1 min-w-0">
+                                        <div class="flex items-center gap-3 flex-wrap">
+                                            <h4 class="font-bold text-blue-400" x-text="a.name"></h4>
+                                            <a :href="a.repo" target="_blank" rel="noopener noreferrer" class="text-xs text-gray-400 hover:text-blue-300 underline">GitHub ↗</a>
+                                            <span x-show="!!a.url" class="text-xs text-green-400">● address saved</span>
+                                        </div>
+                                        <p class="text-sm text-gray-300 mt-1" x-text="a.summary"></p>
+                                        <p class="text-xs text-gray-500 mt-1" x-text="a.details"></p>
+                                    </div>
+                                </div>
+                                <div class="flex flex-wrap items-center gap-2">
+                                    <input type="text" x-model="a.edit" @keydown.enter="appsSave(a)" :placeholder="'http://your-server:' + a.port"
+                                           class="flex-1 min-w-[14rem] bg-gray-800 border border-gray-600 rounded px-2 py-1.5 text-sm font-mono focus:border-blue-500 outline-none">
+                                    <button @click="appsSave(a)" :disabled="!!a.busy || !appsDirty(a)"
+                                            class="text-sm bg-blue-600 hover:bg-blue-700 disabled:opacity-40 px-3 py-1.5 rounded text-white">Save</button>
+                                    <button @click="appsTest(a)" :disabled="!!a.busy || !appsUrl(a.edit)"
+                                            class="text-sm bg-gray-700 hover:bg-gray-600 disabled:opacity-40 px-3 py-1.5 rounded">Test</button>
+                                    <a :href="a.url || null" target="_blank" rel="noopener noreferrer"
+                                       :class="a.url ? 'bg-green-700 hover:bg-green-600 text-white' : 'bg-gray-800 text-gray-500 pointer-events-none'"
+                                       class="text-sm px-3 py-1.5 rounded" :title="a.url ? 'Open ' + a.url + ' in a new tab' : 'Save an address first'">Open ↗</a>
+                                </div>
+                                <p x-show="!!a.msg" class="text-xs"
+                                   :class="{ 'text-green-400': a.state === 'ok', 'text-red-400': a.state === 'err', 'text-yellow-400': a.state === 'warn', 'text-gray-400': !a.state }"
+                                   x-text="a.msg"></p>
+                            </div>
+                        </template>
+                        <p class="text-xs text-gray-500">Use the address <em>your browser</em> opens the app at, e.g. <span class="font-mono">http://192.168.1.10:8484</span>
+                            (the server's address and the port in the app's compose file). Addresses are saved on the server, for every browser.
+                            Test checks that this browser gets an answer from it.</p>
                     </div>
 
                     <div x-show="sShow('appearance', 'appearance')" class="space-y-5">

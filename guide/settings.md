@@ -68,3 +68,7 @@ Your fields and their layout are stored in the database, so restoring a backup b
 **External DB**: StashDB and ThePornDB. **Overview**, **Tag mappings**, **Site Linking** and **Linked videos**. See [StashDB & ThePornDB](external-db.md) and [Tag mappings](tag-mappings.md).
 
 **Maintenance** (including **Updates**, the check for new versions) and **Import / Export**: see [Maintenance & backups](maintenance.md).
+
+## More
+
+**Other apps**: three companion apps by the same author, each a separate Docker container: [gallery-get](https://github.com/adlerdark/gallery-get) (download the full-size images from a gallery page), [dlp-ui](https://github.com/adlerdark/dlp-ui) (a web page for yt-dlp) and [Xcode](https://github.com/adlerdark/xcode) (batch H.265 conversion on the GPU). If you run one, enter the address your browser opens it at, for example `http://192.168.1.10:8484`, then **Save**. **Test** checks that this browser gets an answer, and **Open** opens it in a new tab. The addresses are saved on the server, so every browser sees them. lustr only links to these apps and never changes your files itself.
